@@ -62,6 +62,8 @@ static __attribute__((interrupt)) void level3_handler(void)
     }
 }
 
+static void hw_grab(void);
+
 int sys_takeover(void)
 {
     GfxBase = (struct GfxBase *)OpenLibrary((CONST_STRPTR)"graphics.library", 39);
@@ -78,6 +80,13 @@ int sys_takeover(void)
         vbr = (APTR *)Supervisor((ULONG (*)())get_vbr_super);
 
     old_view = GfxBase->ActiView;
+    hw_grab();
+    return 1;
+}
+
+static void hw_grab(void)
+{
+    WORD i;
     LoadView(NULL);
     WaitTOF();
     WaitTOF();
@@ -96,13 +105,13 @@ int sys_takeover(void)
 
     old_level3 = vbr[0x6c / 4];
     vbr[0x6c / 4] = (APTR)level3_handler;
+    for (i = 0; i < 128; i++) keys[i] = 0;   /* releases may have gone to the OS */
 
     REG16(POTGO) = 0xff00;                   /* allow reading fire button 2 */
     REG16(INTENA) = INTF_SETCLR | INTF_INTEN | INTF_VERTB;
-    return 1;
 }
 
-void sys_restore(void)
+static void hw_release(struct View *view)
 {
     wait_blit();
     REG16(INTENA) = 0x7fff;
@@ -124,11 +133,19 @@ void sys_restore(void)
 
     Permit();
     DisownBlitter();
-    LoadView(old_view);
+    LoadView(view);
     WaitTOF();
     WaitTOF();
+}
+
+void sys_restore(void)
+{
+    hw_release(old_view);
     CloseLibrary((struct Library *)GfxBase);
 }
+
+void sys_suspend(void) { hw_release(NULL); }
+void sys_resume(void) { hw_grab(); }
 
 void wait_vbl(void)
 {

@@ -1,6 +1,9 @@
 # DELVE - Amiga AGA roguelike. Cross-compiled with amiga-gcc inside podman.
 IMAGE  = docker.io/stefanreinauer/amiga-gcc:latest
 RUN    = podman run --rm --network=none -v $(CURDIR):/work:Z -w /work $(IMAGE)
+# Kickstart 3.1 (A1200) ROM; override with: make run KICKSTART=/path/to/kick.rom
+# Without one, FS-UAE's built-in AROS ROM ("internal") is used.
+KICKSTART ?= $(or $(wildcard $(HOME)/Documents/bios/amiga-os-310-a1200.rom),internal)
 CFLAGS = -O2 -m68020 -noixemul -fomit-frame-pointer -Wall -Wno-pointer-sign -Isrc -Igen
 SRC    = $(wildcard src/*.c) gen/assets.c
 
@@ -14,7 +17,10 @@ hd/delve: $(SRC) $(wildcard src/*.h) gen/assets.h
 	@ls -l hd/delve
 
 run: hd/delve
-	flatpak run net.fsuae.FS-UAE $(CURDIR)/delve.fs-uae &
+	@test "$(KICKSTART)" = internal || test -f "$(KICKSTART)" || \
+		{ echo "Kickstart ROM not found: $(KICKSTART)"; exit 1; }
+	flatpak run net.fsuae.FS-UAE "$(CURDIR)/delve.fs-uae" \
+		"--hard_drive_0=$(CURDIR)/hd" "--kickstart_file=$(KICKSTART)" &
 
 clean:
 	rm -f hd/delve gen/assets.c gen/assets.h

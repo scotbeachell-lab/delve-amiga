@@ -149,6 +149,11 @@ void room_set_tile(WORD tx, WORD ty, UBYTE t);
 UBYTE tile_at(WORD tx, WORD ty);
 BOOL tile_solid(UBYTE t);
 BOOL solid_px(WORD px, WORD py, BOOL ghost);
+/* collision map of the current room, 32 cells per row so a lookup needs no multiply */
+#define SOLID     1                /* blocks everyone                   */
+#define SOLID_GH  2                /* blocks ghosts too: the outer ring */
+extern UBYTE solid_map[16 * 32];
+#define SOLID_AT(px, py) solid_map[(((py) & 0x1f0) << 1) + ((px) >> 4)]
 void room_lock(BOOL lock);
 BOOL item_drop(WORD tx, WORD ty, UBYTE kind, UBYTE val, UBYTE plus);
 void item_remove(WORD idx);
@@ -186,8 +191,9 @@ extern WORD game_event;
 extern WORD room_change_dir;    /* -1 none, else 0..3 */
 
 #define ABS(a) ((a) < 0 ? -(a) : (a))
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
+/* each argument is evaluated once: MIN(10, RND(n)) must not roll twice */
+#define MIN(a, b) ({ __typeof__(a) a_ = (a); __typeof__(b) b_ = (b); a_ < b_ ? a_ : b_; })
+#define MAX(a, b) ({ __typeof__(a) a_ = (a); __typeof__(b) b_ = (b); a_ > b_ ? a_ : b_; })
 WORD approx_dist(WORD dx, WORD dy);
 void str_cpy(char *d, const char *s);
 char *str_cat(char *d, const char *s);

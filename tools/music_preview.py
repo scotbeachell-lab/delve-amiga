@@ -41,6 +41,7 @@ for name, L, B, tempo, lw, bw in g['song_data']:
             out.append(int(max(-32767, min(32767, s * 120))))
     out += [0] * (SR // 2)
 path = os.path.join(ROOT, 'build', 'music_preview.wav')
+os.makedirs(os.path.dirname(path), exist_ok=True)      # build/ is not in git
 with wave.open(path, 'wb') as f:
     f.setnchannels(1); f.setsampwidth(2); f.setframerate(SR)
     f.writeframes(b''.join(struct.pack('<h', x) for x in out))
