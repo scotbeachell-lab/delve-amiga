@@ -41,10 +41,21 @@ UBYTE tile_at(WORD tx, WORD ty)
 /* px,py in pixels. ghosts may cross interior walls but not the outer ring */
 BOOL solid_px(WORD px, WORD py, BOOL ghost)
 {
-    WORD tx = px >> 4, ty = py >> 4;
     if (px < 0 || py < 0 || px >= ROOM_W * 16 || py >= ROOM_H * 16) return 1;
-    if (ghost && !(tx == 0 || ty <= 1 || tx == ROOM_W - 1 || ty == ROOM_H - 1)) return 0;
-    return solid_tab[tile_at(tx, ty)];
+    return (SOLID_AT(px, py) & (ghost ? SOLID_GH : SOLID)) != 0;
+}
+
+UBYTE solid_map[16 * 32];
+
+/* call whenever a cell of the current room changes */
+static void solid_update(WORD tx, WORD ty)
+{
+    UBYTE v = 0;
+    if (solid_tab[tile_at(tx, ty)]) {
+        v = SOLID;
+        if (tx == 0 || ty <= 1 || tx == ROOM_W - 1 || ty == ROOM_H - 1) v |= SOLID_GH;
+    }
+    solid_map[ty * 32 + tx] = v;
 }
 
 /* ------------------------------------------------------------------ items */
@@ -93,21 +104,27 @@ static void paint_cell(Room *r, WORD tx, WORD ty)
 
 static void redraw_cell(WORD tx, WORD ty)
 {
-    paint_cell(&rooms[cur_room], tx, ty);
+    Room *r = &rooms[cur_room];
+    /* items are drawn 1px high, into the cell above: paint downwards, so that no cell
+     * wipes the top of an item below it, then show both cells that changed */
+    if (ty > 0) paint_cell(r, tx, ty - 1);
+    paint_cell(r, tx, ty);
+    if (ty < ROOM_H - 1) paint_cell(r, tx, ty + 1);
+    if (ty > 0) gfx_copy_cell(tx * 16, (ty - 1) * 16);
     gfx_copy_cell(tx * 16, ty * 16);
-    /* items are drawn 1px high: refresh the cell above's bottom edge too */
-    if (ty > 0) { paint_cell(&rooms[cur_room], tx, ty - 1); gfx_copy_cell(tx * 16, (ty - 1) * 16); }
 }
 
 void room_set_tile(WORD tx, WORD ty, UBYTE t)
 {
     rooms[cur_room].floor[ty][tx] = t;
+    solid_update(tx, ty);
     redraw_cell(tx, ty);
 }
 
 void room_set_obj(WORD tx, WORD ty, UBYTE t)
 {
     rooms[cur_room].obj[ty][tx] = t;
+    solid_update(tx, ty);
     redraw_cell(tx, ty);
 }
 
@@ -520,9 +537,8 @@ void room_lock(BOOL lock)
     Room *r = &rooms[cur_room];
     room_locked = (UBYTE)lock;
     if (r->doors & DOOR_N) {
-        r->floor[1][9] = lock ? TL_DDOOR_L : TL_ARCH_L;
-        r->floor[1][10] = lock ? TL_DDOOR_R : TL_ARCH_R;
-        redraw_cell(9, 1); redraw_cell(10, 1);
+        room_set_tile(9, 1, lock ? TL_DDOOR_L : TL_ARCH_L);
+        room_set_tile(10, 1, lock ? TL_DDOOR_R : TL_ARCH_R);
     }
     if (r->doors & DOOR_S) { room_set_tile(9, 13, lock ? TL_DOOR : TL_FLOOR); room_set_tile(10, 13, lock ? TL_DOOR : TL_FLOOR); }
     if (r->doors & DOOR_W) { room_set_tile(0, 6, lock ? TL_DOOR : TL_FLOOR); room_set_tile(0, 7, lock ? TL_DOOR : TL_FLOOR); }
@@ -534,9 +550,8 @@ void room_draw(void)
     Room *r = &rooms[cur_room];
     WORD x, y;
     for (y = 0; y < ROOM_H; y++)
-        for (x = 0; x < ROOM_W; x++) paint_cell(r, x, y);
-    gfx_copy_area(bgbuf, frontbuf, 0, PLAY_H);
-    gfx_copy_area(bgbuf, backbuf, 0, PLAY_H);
+        for (x = 0; x < ROOM_W; x++) { paint_cell(r, x, y); solid_update(x, y); }
+    gfx_show_bg(0, PLAY_H);
     gfx_reset_dirty();
 }
 

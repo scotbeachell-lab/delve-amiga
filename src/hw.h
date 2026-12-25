@@ -18,6 +18,8 @@
 #define INTREQR  0x01e
 #define ADKCONR  0x010
 #define BLTCON0  0x040
+#define COP2LC   0x084
+#define COPJMP2  0x08a
 #define BLTCON1  0x042
 #define BLTAFWM  0x044
 #define BLTALWM  0x046

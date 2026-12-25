@@ -37,6 +37,8 @@ extern volatile UBYTE keys[128];
 
 int  sys_takeover(void);
 void sys_restore(void);
+void sys_suspend(void);         /* hand the machine to the OS for file access (blank screen) */
+void sys_resume(void);          /* ...and take it back */
 UWORD input_read(void);          /* current held state */
 void wait_vbl(void);
 ULONG rnd(void);

@@ -9,6 +9,7 @@
 #include "sound.h"
 #include "assets.h"
 #include "game.h"
+#include "scores.h"
 
 WORD game_event;
 WORD room_change_dir = -1;
@@ -136,8 +137,7 @@ static void fade_in(void)
 static void clear_all(void)
 {
     gfx_clear_area(bgbuf, 0, SCR_H);
-    gfx_clear_area(frontbuf, 0, SCR_H);
-    gfx_clear_area(backbuf, 0, SCR_H);
+    gfx_show_bg(0, SCR_H);
     gfx_reset_dirty();
 }
 
@@ -151,6 +151,7 @@ static void text_center(WORD y, const char *s, UWORD col)
 static void draw_frame(void)
 {
     WORD x, y;
+    gfx_gradient(1);
     for (y = 0; y < 16; y++)
         for (x = 0; x < 20; x++) {
             UBYTE t = ((x * 7 + y * 3) % 11) == 0 ? TL_FLOOR2 : TL_FLOOR;
@@ -163,8 +164,7 @@ static void draw_frame(void)
             if (y == 2 && x > 0 && x < 19) gfx_shadow(bgbuf, x * 16, y * 16, SH_TOP);
             if (x == 1 && y > 1 && y < 15) gfx_shadow(bgbuf, x * 16, y * 16, SH_LEFT);
         }
-    gfx_copy_area(bgbuf, frontbuf, 0, SCR_H);
-    gfx_copy_area(bgbuf, backbuf, 0, SCR_H);
+    gfx_show_bg(0, SCR_H);
 }
 
 static void panel(WORD x, WORD y, WORD w, WORD h)
@@ -177,6 +177,10 @@ static void panel(WORD x, WORD y, WORD w, WORD h)
 }
 
 /* ------------------------------------------------------------------ title */
+enum { SCR_QUIT, SCR_START, SCR_TIMEOUT };
+#define TITLE_FRAMES  600          /* title and high scores take turns */
+#define SCORES_FRAMES 400
+
 static WORD title_screen(void)
 {
     static const UBYTE parade[] = { 96, 87, 98, 84, 100, 0, 124, 120, 108, 122, 121, 112, 110, 109, 111 };
@@ -189,7 +193,7 @@ static WORD title_screen(void)
     gfx_text2x_all(120, 40, "DELVE", COL_YELLOW);
     text_center(60, "A ROGUE-LITE DUNGEON CRAWL", COL_WHITE);
     text_center(94, "HEROES                 MONSTERS", COL_GREY);
-    text_center(116, "MOVE     ARROWS / WASD / JOYSTICK", COL_WHITE);
+    text_center(116, "MOVE   ARROWS / WASD / JOYSTICK", COL_WHITE);
     text_center(128, "ATTACK   SPACE / FIRE", COL_WHITE);
     text_center(140, "POTION   Q / 2ND FIRE BUTTON", COL_WHITE);
     text_center(152, "PAUSE P   MUSIC M   QUIT ESC", COL_WHITE);
@@ -202,9 +206,9 @@ static WORD title_screen(void)
     gfx_reset_dirty();
     prev_in = input_read();
     for (i = 0;; i++) {
+        static Bob cast[sizeof(parade)], *castp[sizeof(parade)];
         UWORD p = read_pressed(0);
-        WORD k;
-        bobs_begin();
+        WORD k, n = 0;
         for (k = 0; k < (WORD)sizeof(parade); k++) {       /* the cast marches in place */
             UBYTE t = parade[k], slot;
             UWORD ft = t;
@@ -214,12 +218,17 @@ static WORD title_screen(void)
             if (slot != 255 && seq == 0) ft = anim_tab[slot][k > 5][AN_WALK_A];
             else if (slot != 255 && seq == 2) ft = anim_tab[slot][k > 5][AN_WALK_B];
             else if (k > 5 && tile_flip[t]) ft = tile_flip[t];
-            bob_draw_shadowed(40 + k * 16, (seq & 1) ? 73 : 74, ft, VAR_NORMAL);
+            cast[n].x = 40 + k * 16; cast[n].y = (seq & 1) ? 73 : 74;
+            cast[n].tile = ft; cast[n].var = VAR_NORMAL; cast[n].shadow = 1;
+            castp[n] = &cast[n];
+            n++;
         }
+        bobs_draw(castp, n);
         gfx_swap();
         if (i == 0) fade_in();
-        if (p & IN_FIRE) { rnd_seed(frame_count * 2654435761UL ^ REG16(VHPOSR)); sound_play(SFX_SELECT, 5); return 1; }
-        if (p & IN_ESC) return 0;
+        if (p & IN_FIRE) { rnd_seed(frame_count * 2654435761UL ^ REG16(VHPOSR)); sound_play(SFX_SELECT, 5); return SCR_START; }
+        if (p & IN_ESC) return SCR_QUIT;
+        if (i >= TITLE_FRAMES && scores[0].score) return SCR_TIMEOUT;
 #ifdef TEST_QUIT
         if (frame_count > 100) return 0;
 #endif
@@ -506,17 +515,19 @@ static void game_over(void)
     fade_out();
     clear_all();
     draw_frame();
-    panel(40, 60, 240, 120);
+    panel(40, 60, 240, 126);
     gfx_text2x_all(88, 72, "YOU DIED", COL_RED);
     str_cpy(buf, "REACHED FLOOR "); fmt_int(buf + str_len(buf), hero.depth);
-    text_center(100, buf, COL_WHITE);
+    text_center(96, buf, COL_WHITE);
     str_cpy(buf, "HERO LEVEL "); fmt_int(buf + str_len(buf), hero.level);
-    text_center(112, buf, COL_WHITE);
+    text_center(108, buf, COL_WHITE);
     str_cpy(buf, "MONSTERS SLAIN "); fmt_int(buf + str_len(buf), hero.kills);
-    text_center(124, buf, COL_WHITE);
+    text_center(120, buf, COL_WHITE);
     str_cpy(buf, "GOLD "); fmt_int(buf + str_len(buf), hero.gold);
-    text_center(136, buf, COL_YELLOW);
-    text_center(160, "PRESS FIRE", COL_YELLOW);
+    text_center(132, buf, COL_WHITE);
+    str_cpy(buf, "SCORE "); fmt_int(buf + str_len(buf), hero_score());
+    text_center(148, buf, COL_YELLOW);
+    text_center(168, "PRESS FIRE", COL_YELLOW);
     fade_in();
     for (i = 0; i < 50; i++) wait_vbl();
     prev_in = input_read();
@@ -527,18 +538,133 @@ static void game_over(void)
     }
 }
 
+/* ------------------------------------------------------------------ high scores */
+#define SCORE_X 32
+#define SCORE_Y(row) (96 + (row) * 13)
+
+static void score_num(WORD row_y, WORD endcol, LONG v, UWORD col)
+{
+    char buf[14];
+    fmt_int(buf, v);
+    gfx_text_all(SCORE_X + (endcol + 1 - str_len(buf)) * 8, row_y, buf, col, -1);
+}
+
+/* the whole screen, left faded out; row hl is highlighted (-1 = none) */
+static void scores_draw(WORD hl, const char *head, const char *foot)
+{
+    WORD i;
+    fade_out();
+    gfx_set_biome(0);
+    clear_all();
+    draw_frame();
+    panel(24, 34, 272, 200);
+    gfx_text2x_all(72, 42, "HIGH SCORES", COL_YELLOW);
+    text_center(63, head, COL_GREEN);
+    gfx_text_all(SCORE_X, 80, "   NAME  SCORE  FLOOR  LVL KILLS", COL_GREY, -1);
+    for (i = 0; i < NUM_SCORES; i++) {
+        const Score *s = &scores[i];
+        UWORD col = i == hl ? COL_YELLOW : s->score ? COL_WHITE : COL_GREY;
+        WORD y = SCORE_Y(i);
+        score_num(y, 0, i + 1, col);
+        gfx_text_all(SCORE_X + 3 * 8, y, s->score ? s->name : "---", col, -1);
+        if (!s->score) continue;
+        score_num(y, 13, s->score, col);
+        score_num(y, 20, s->depth, col);
+        score_num(y, 25, s->level, col);
+        score_num(y, 31, s->kills, col);
+    }
+    text_center(214, foot, COL_YELLOW);
+}
+
+static WORD scores_screen(WORD hl, const char *head, WORD frames)
+{
+    WORD i;
+    scores_draw(hl, head, "PRESS FIRE");
+    fade_in();
+    prev_in = input_read();
+    for (i = 0; i < frames; i++) {
+        UWORD p = read_pressed(0);
+        wait_vbl();
+        if (p & IN_FIRE) { sound_play(SFX_SELECT, 5); return SCR_START; }
+        if (p & IN_ESC) return SCR_QUIT;
+    }
+    return SCR_TIMEOUT;
+}
+
+/* three initials: up/down picks a letter, fire or right goes on, left or fire 2 goes back */
+static void enter_name(WORD row)
+{
+    static const char set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+    static char last[4] = "AAA";      /* offer the same initials next time */
+    const WORD n = sizeof(set) - 1;
+    char *name = scores[row].name;
+    WORD pos = 0, rep = 0, y = SCORE_Y(row);
+    str_cpy(name, last);
+    scores_draw(row, "NEW HIGH SCORE! ENTER YOUR NAME", "UP/DOWN: LETTER   FIRE: NEXT");
+    sound_play(SFX_LEVELUP, 9);
+    gfx_rect_all(SCORE_X + 24, y + 9, 8, 1, COL_WHITE);
+    fade_in();
+    prev_in = input_read();
+    while (pos < 3) {
+        UWORD held, p = read_pressed(&held);
+        WORD step = 0;
+        wait_vbl();
+        if (p & (IN_UP | IN_DOWN)) rep = 0;
+        if (held & (IN_UP | IN_DOWN)) {
+            if (rep == 0 || (rep >= 18 && (rep - 18) % 5 == 0)) step = (held & IN_UP) ? 1 : -1;
+            rep++;
+        } else rep = 0;
+        if (step) {
+            WORD c = 0;
+            while (c < n - 1 && set[c] != name[pos]) c++;
+            name[pos] = set[(c + step + n) % n];
+            sound_play(SFX_SELECT, 1);
+        } else if (p & IN_ESC) pos = 3;
+        else if (p & (IN_FIRE | IN_RIGHT)) { pos++; sound_play(SFX_SELECT, 5); }
+        else if ((p & (IN_LEFT | IN_FIRE2)) && pos > 0) { pos--; sound_play(SFX_SELECT, 1); }
+        else continue;
+        gfx_rect_all(SCORE_X + 24, y, 24, 10, COL_HUDBG);
+        gfx_text_all(SCORE_X + 24, y, name, COL_YELLOW, -1);
+        if (pos < 3) gfx_rect_all(SCORE_X + 24 + pos * 8, y + 9, 8, 1, COL_WHITE);
+    }
+    str_cpy(last, name);
+}
+
+/* after a run: if it made the table, ask for a name, save and show it */
+static void record_score(void)
+{
+    WORD row = scores_insert();
+    BOOL ok;
+    if (row < 0) return;
+    music_stop();
+    enter_name(row);
+    fade_out();
+    sound_stop();
+    sys_suspend();
+    ok = scores_save();
+    sys_resume();
+    gfx_start_display();
+    sound_init();
+    scores_screen(row, ok ? "WELL FOUGHT!" : "COULD NOT SAVE TO DISK", 1500);
+}
+
 /* ------------------------------------------------------------------ main */
 int main(void)
 {
     int r;
     if (!gfx_init()) return 21;
+    scores_load();
     r = sys_takeover();
     if (r != 1) { gfx_free(); return 30 + r; }
     gfx_fade(0);
     gfx_start_display();
     sound_init();
 
-    while (title_screen()) {
+    for (;;) {
+        r = title_screen();
+        if (r == SCR_TIMEOUT) r = scores_screen(-1, "THE DEEPEST DELVERS", SCORES_FRAMES);
+        if (r == SCR_QUIT) break;
+        if (r == SCR_TIMEOUT) continue;
         party_new_game();
 #ifdef START_DEPTH
         {   /* demo/video build: start deeper with a seasoned party */
@@ -553,8 +679,8 @@ int main(void)
 #endif
         for (;;) {
             WORD ev = play_floor();
-            if (ev == EV_DEAD) { game_over(); break; }
-            if (ev == EV_QUIT) break;
+            if (ev == EV_DEAD) game_over();
+            if (ev == EV_DEAD || ev == EV_QUIT) { record_score(); break; }
             camp();
             hero.depth++;
         }

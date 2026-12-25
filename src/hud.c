@@ -28,6 +28,7 @@ static WORD c_ally[MAX_ALLIES][4];
 
 void hud_full(void)
 {
+    gfx_gradient(0);
     gfx_rect_all(0, HY, SCR_W, SCR_H - HY, COL_HUDBG);
     gfx_rect_all(0, HY, SCR_W, 1, COL_HUDLINE);
     dirty = 1;
@@ -73,13 +74,13 @@ void hud_update(void)
         c_xp = hero.xp; c_lv = hero.level;
         bar(24, 242, 64, 2, hero.xp, hero.xpnext, COL_BLUE, COL_HUDLINE);
         gfx_rect_all(96, 227, 32, 8, COL_HUDBG);
-        str_cpy(buf, "LV"); fmt_int(buf + 2, hero.level);
+        str_cpy(buf, hero.level < 100 ? "LV" : "L"); fmt_int(buf + str_len(buf), hero.level);
         gfx_text_all(96, 227, buf, COL_GREEN, -1);
     }
     if (c_depth != hero.depth) {
         c_depth = hero.depth;
-        gfx_rect_all(128, 227, 16, 8, COL_HUDBG);
-        str_cpy(buf, "F"); fmt_int(buf + 1, hero.depth);
+        gfx_rect_all(128, 227, 24, 8, COL_HUDBG);      /* 3 characters fit */
+        str_cpy(buf, hero.depth < 100 ? "F" : ""); fmt_int(buf + str_len(buf), hero.depth);
         gfx_text_all(128, 227, buf, COL_ORANGE, -1);
     }
     if (c_gold != hero.gold) {
@@ -90,23 +91,23 @@ void hud_update(void)
     }
     if (c_pot != hero.potions) {
         c_pot = hero.potions;
-        gfx_rect_all(144, 225, 32, 18, COL_HUDBG);
-        gfx_stamp_both(144, 225, 115, VAR_NORMAL);
+        gfx_rect_all(152, 225, 32, 18, COL_HUDBG);
+        gfx_stamp_both(152, 225, 115, VAR_NORMAL);
         str_cpy(buf, "X"); fmt_int(buf + 1, hero.potions);
-        gfx_text_all(160, 230, buf, COL_WHITE, -1);
+        gfx_text_all(168, 230, buf, COL_WHITE, -1);
     }
     for (i = 0; i < MAX_ALLIES; i++) {
         Actor *a = &actors[ACT_ALLY0 + i];
-        WORD x = 184 + i * 34;
+        WORD x = 184 + i * 32;             /* icon + 2 characters */
         WORD present = (a->alive || a->ko) ? a->cls : -1;
         if (c_ally[i][0] == present && c_ally[i][1] == a->level &&
             c_ally[i][2] == a->hp && c_ally[i][3] == a->ko) continue;
         c_ally[i][0] = present; c_ally[i][1] = a->level; c_ally[i][2] = a->hp; c_ally[i][3] = a->ko;
-        gfx_rect_all(x, 225, 33, 21, COL_HUDBG);
+        gfx_rect_all(x, 225, 32, 21, COL_HUDBG);
         if (present < 0) continue;
         gfx_stamp_both(x, 225, a->ko ? T_KO : allydefs[a->cls].tile, VAR_NORMAL);
-        str_cpy(buf, "L"); fmt_int(buf + 1, a->level);
-        gfx_text_all(((x + 16) + 7) & ~7, 229, buf, a->ko ? COL_GREY : COL_WHITE, -1);
+        str_cpy(buf, a->level < 10 ? "L" : ""); fmt_int(buf + str_len(buf), a->level);
+        gfx_text_all(x + 16, 229, buf, a->ko ? COL_GREY : COL_WHITE, -1);
         bar(x, 242, 30, 3, a->ko ? 0 : a->hp, a->maxhp, COL_GREEN, COL_DARKGREEN);
     }
     if (c_room != cur_room) {

@@ -9,6 +9,10 @@ Art, sounds and font: [Kenney](https://kenney.nl) (CC0) — *Tiny Dungeon*, *RPG
 make run          # builds, then boots FS-UAE (A1200, Kickstart 3.1) straight into the game
 ```
 
+This needs the FS-UAE Flatpak (`net.fsuae.FS-UAE`). A Kickstart 3.1 A1200 ROM is used if it is
+at `~/Documents/bios/amiga-os-310-a1200.rom` or given with `make run KICKSTART=/path/to/kick.rom`;
+otherwise the game boots on FS-UAE's built-in AROS ROM.
+
 | Action | Keyboard | Joystick (port 2) |
 |---|---|---|
 | Move | Arrows / WASD | Stick |
@@ -44,15 +48,21 @@ make run          # builds, then boots FS-UAE (A1200, Kickstart 3.1) straight in
   train each companion, hire a new one. Prices scale with depth.
 - You level up from kills too (+4 max HP, attack bonus, full heal).
 
+- **High scores**: the best 8 runs are kept with your initials (500 points per floor cleared,
+  100 per hero level gained, 10 per kill). Gold doesn't count, so spend it. Quitting a run
+  counts too.
+
 ## Tech
 
 - Bare-metal after a clean OS takeover (returns to AmigaDOS on quit).
-- AGA: 320×256 PAL, 8 bitplanes (256 colours) interleaved, 4× fetch mode (FMODE=3,
+- High scores go to `delve.scores` next to the executable. The game hands the machine back to
+  AmigaDOS for a moment after a run to write and flush the file, then takes over again.
+- AGA: 320×256 PAL, 7 bitplanes (64 colours, each also in shadow) interleaved, 4× fetch mode (FMODE=3,
   DDFSTOP=$B8), 24-bit palette written by the copper.
 - Rooms are autotiled in Tiny Dungeon's 3/4 style: stone-capped rock masses, brick
   faces with torches, banners and statue niches, arched doors, furniture.
-- Lighting through the palette: colours 128-255 are a darker copy of 0-127, so
-  setting bitplane 7 shades any pixel. Wall shadows are baked into rooms, and every
+- Lighting through the palette: colours 64-127 are a darker copy of 0-63, so
+  setting the top bitplane shades any pixel. Wall shadows are baked into rooms, and every
   character casts a real-time drop shadow with one cheap single-plane blit.
 - Six biomes (sandstone, crypts, moss, ice, inferno, void) change every 3 floors by
   re-tinting only the wall/floor palette entries.
@@ -61,8 +71,12 @@ make run          # builds, then boots FS-UAE (A1200, Kickstart 3.1) straight in
   copper reload so the HUD stays still).
 - Effects: hit sparks, death smoke, floating damage numbers, treasure twinkles, walk
   bounce, attack lunge, visible held weapons, white hit flashes, red champions.
-- Blitter cookie-cut sprites with double buffering and dirty-rectangle restore;
-  blitter rect fills for the HUD; 50 FPS in normal play.
+- Blitter cookie-cut sprites with dirty-rectangle restore, cropped to the rows that have
+  pixels; blitter rect fills for the HUD. 50 FPS in normal play, about 45-48 with 10
+  monsters and a full party in one room (FS-UAE's A1200, chip RAM only).
+- Three screen buffers: a frame that takes slightly too long doesn't lose a whole refresh.
+- Without fast RAM the code runs from the same memory as the display and the blitter, so
+  the sprite loop (`bobs_draw`) is kept small enough for the 68020's instruction cache.
 - Paula audio: channels 0-1 run a small music sequencer (synthesized pulse /
   triangle / saw / soft single-cycle waves, volume envelopes, lead vibrato) playing
   four original tracks: title, camp, the dungeon theme (transposed per biome) and a

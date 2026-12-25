@@ -71,9 +71,14 @@ static void proj_spawn(UBYTE team, UBYTE tile, WORD x, WORD y, WORD tx, WORD ty,
 static BOOL can_stand(Actor *a, WORD nx, WORD ny)
 {
     WORD px = (nx >> 4) + 3, py = (ny >> 4) + 5;
-    BOOL ghost = a->team == TEAM_BAD && mons[a->cls].beh == BEH_GHOST;
-    return !solid_px(px, py, ghost) && !solid_px(px + 9, py, ghost) &&
-           !solid_px(px, py + 9, ghost) && !solid_px(px + 9, py + 9, ghost);
+    UBYTE mask = a->team == TEAM_BAD && mons[a->cls].beh == BEH_GHOST ? SOLID_GH : SOLID;
+    const UBYTE *m;
+    WORD right, down;
+    if (px < 0 || py < 0 || px + 9 >= ROOM_W * 16 || py + 9 >= ROOM_H * 16) return 0;
+    m = &SOLID_AT(px, py);
+    right = (px & 15) > 6;              /* the box reaches into the next cell */
+    down = (py & 15) > 6 ? 32 : 0;
+    return !((m[0] | m[right] | m[down] | m[down + right]) & mask);
 }
 
 static BOOL move_actor(Actor *a, WORD dx, WORD dy)
@@ -733,23 +738,23 @@ static void monster_update(Actor *m)
 /* push overlapping actors apart a little */
 static void separate(void)
 {
-    WORD i, j;
-    for (i = 0; i < MAX_ACTORS; i++) {
-        Actor *a = &actors[i];
-        if (!a->alive) continue;
-        for (j = i + 1; j < MAX_ACTORS; j++) {
-            Actor *b = &actors[j];
-            WORD dx, dy;
-            if (!b->alive) continue;
-            dx = b->x - a->x; dy = b->y - a->y;
-            if (ABS(dx) < 10 * FP && ABS(dy) < 10 * FP) {
+    Actor *live[MAX_ACTORS + 1], **pa, **pb, *a, *b;
+    WORD i, n = 0;
+    for (i = 0; i < MAX_ACTORS; i++) if (actors[i].alive) live[n++] = &actors[i];
+    live[n] = 0;
+    for (pa = live; (a = *pa); pa++)
+        for (pb = pa + 1; (b = *pb); pb++) {
+            WORD dx = b->x - a->x, dy;
+            if ((UWORD)(dx + 10 * FP - 1) > 20 * FP - 2) continue;      /* |dx| >= 10 px */
+            dy = b->y - a->y;
+            if ((UWORD)(dy + 10 * FP - 1) > 20 * FP - 2) continue;
+            {
                 WORD px = dx >= 0 ? 8 : -8, py = dy >= 0 ? 8 : -8;
                 if (ABS(dx) > ABS(dy)) py = 0; else px = 0;
-                if (i != ACT_PLAYER) move_actor(a, -px, -py);
+                if (a != &actors[ACT_PLAYER]) move_actor(a, -px, -py);
                 move_actor(b, px, py);
             }
         }
-    }
 }
 
 static void projs_update(void)
@@ -830,15 +835,15 @@ void actors_update(UWORD in, UWORD pressed)
 }
 
 /* ------------------------------------------------------------------ drawing */
-typedef struct { WORD key, y, x; UWORD tile; UBYTE var, shadow; } Draw;
-static Draw list[64];
+static Bob list[MAXBOBS], *order[MAXBOBS];      /* order: back to front */
 static WORD nlist;
 
 static void add_draw(WORD x, WORD y, WORD key, UWORD tile, UBYTE var, UBYTE shadow)
 {
-    if (nlist >= 64) return;
-    list[nlist].x = x; list[nlist].y = y; list[nlist].key = key;
-    list[nlist].tile = tile; list[nlist].var = var; list[nlist++].shadow = shadow;
+    Bob *b = &list[nlist];
+    if (nlist >= MAXBOBS) return;
+    nlist++;
+    b->x = x; b->y = y; b->tile = tile; b->var = var; b->shadow = shadow; b->key = key;
 }
 
 /* weapon held at the side (upright), mirrored when facing left */
@@ -873,7 +878,7 @@ static UWORD actor_frame(Actor *a, WORD i, UBYTE base, WORD *bob)
 
 void actors_draw(void)
 {
-    WORD i, j;
+    WORD i;
     Actor *p = &actors[0];
     nlist = 0;
 
@@ -937,15 +942,11 @@ void actors_draw(void)
             add_draw(fxs[i].x, fxs[i].y, fxs[i].kind == FX_DEATH ? fxs[i].y : fxs[i].y + 2000,
                      fxs[i].tile, fxs[i].var, fxs[i].kind == FX_DEATH);
 
-    for (i = 1; i < nlist; i++) {               /* depth sort */
-        Draw t = list[i];
-        j = i - 1;
-        while (j >= 0 && list[j].key > t.key) { list[j + 1] = list[j]; j--; }
-        list[j + 1] = t;
+    for (i = 0; i < nlist; i++) {               /* depth sort */
+        Bob *b = &list[i], **o = &order[i];
+        WORD key = b->key;
+        for (; o > order && o[-1]->key > key; o--) o[0] = o[-1];
+        *o = b;
     }
-    bobs_begin();
-    for (i = 0; i < nlist; i++) {
-        if (list[i].shadow) bob_draw_shadowed(list[i].x, list[i].y, list[i].tile, list[i].var);
-        else bob_draw(list[i].x, list[i].y, list[i].tile, list[i].var);
-    }
+    bobs_draw(order, nlist);
 }
