@@ -21,9 +21,10 @@ static void init_solid(void)
 {
     static const UBYTE rock[] = { 0, 1, 2, 12, 13, 15, 16, 17, 24, T_CAP_N, T_CAP_NW, T_CAP_NE,
         T_IN_SW, T_IN_NE, T_IN_NW, T_CAP_NS, TL_FACE, TL_WALL2, TL_WALL3, 14, T_TORCH,
-        TL_BANNER, TL_GRATE, TL_STATUE, TL_FOUNTAIN, TL_DOOR, TL_DDOOR_L, TL_DDOOR_R };
+        TL_BANNER, TL_GRATE, TL_STATUE, TL_FOUNTAIN, TL_DOOR, TL_DDOOR_L, TL_DDOOR_R,
+        SC_WALL, SC_WALL + 1 };
     static const UBYTE objs[] = { TL_BARREL, TL_TABLE, TL_SHELF, 75, TL_TOMB, TL_CROSS,
-        TL_ANVIL, TL_CHEST, TL_MIMIC, TL_BIGCHEST, TL_STOOL, 61 };
+        TL_ANVIL, TL_CHEST, TL_MIMIC, TL_BIGCHEST, TL_STOOL, 61, SC_PROP, SC_PROP + 1 };
     WORD i;
     for (i = 0; i < (WORD)sizeof(rock); i++) solid_tab[rock[i]] = rocky_tab[rock[i]] = 1;
     for (i = 0; i < (WORD)sizeof(objs); i++) solid_tab[objs[i]] = 1;
@@ -84,16 +85,23 @@ WORD item_at(WORD tx, WORD ty)
 
 static const UWORD shade_mask[4] = { 0, SH_TOP, SH_LEFT, SH_TL };
 
+/* room tile code -> picture */
+static UWORD art(UBYTE t)
+{
+    return t < SC_WALL ? t : (UWORD)(T_SCENE + BIOME_OF(hero.depth) * SCENE_SET + (t - SC_WALL));
+}
+
 /* draw one cell (all layers) into the background buffer */
 static void paint_cell(Room *r, WORD tx, WORD ty)
 {
     WORD x = tx * 16, y = ty * 16, i;
     UBYTE sh = r->shade[ty][tx];
-    gfx_tile(bgbuf, x, y, r->floor[ty][tx]);
+    gfx_tile(bgbuf, x, y, art(r->floor[ty][tx]));
+    if (r->splat[ty][tx]) gfx_stamp(bgbuf, x, y, T_SPLAT - 1 + r->splat[ty][tx], VAR_NORMAL);
     if (sh & 3) gfx_shadow(bgbuf, x, y, shade_mask[sh & 3]);
     if (r->obj[ty][tx]) {
         gfx_shadow(bgbuf, x, y, SH_DROP);
-        gfx_stamp(bgbuf, x, y, r->obj[ty][tx], VAR_NORMAL);
+        gfx_stamp(bgbuf, x, y, art(r->obj[ty][tx]), VAR_NORMAL);
     }
     for (i = 0; i < r->nitems; i++)
         if (r->items[i].tx == tx && r->items[i].ty == ty) {
@@ -119,6 +127,25 @@ void room_set_tile(WORD tx, WORD ty, UBYTE t)
     rooms[cur_room].floor[ty][tx] = t;
     solid_update(tx, ty);
     redraw_cell(tx, ty);
+}
+
+BOOL tile_breaks(UBYTE t) { return t == TL_BARREL || t == TL_TABLE || t == TL_STOOL; }
+
+/* leave a mark on the floor; it stays there as long as the floor does */
+void room_splat(WORD px, WORD py, UBYTE kind, BOOL big)
+{
+    Room *r = &rooms[cur_room];
+    WORD tx = px >> 4, ty = py >> 4, i;
+    UBYTE *s;
+    if (tx < 1 || ty < 2 || tx >= ROOM_W - 1 || ty >= ROOM_H - 1) return;
+    if (r->obj[ty][tx] || solid_tab[r->floor[ty][tx]]) return;
+    s = &r->splat[ty][tx];
+    if (*s && (!big || ((*s - 1) & 2))) return;          /* only a big one covers a small one */
+    *s = (UBYTE)(1 + kind * 4 + (big ? 2 : 0) + RND(2));
+    for (i = 0; i < r->nitems; i++)                      /* items reach into the cell above */
+        if (r->items[i].tx == tx && (r->items[i].ty == ty || r->items[i].ty == ty + 1)) { redraw_cell(tx, ty); return; }
+    paint_cell(r, tx, ty);
+    gfx_copy_cell(tx * 16, ty * 16);
 }
 
 void room_set_obj(WORD tx, WORD ty, UBYTE t)
@@ -168,6 +195,14 @@ void item_remove(WORD idx)
     WORD tx = r->items[idx].tx, ty = r->items[idx].ty;
     r->items[idx] = r->items[--r->nitems];
     redraw_cell(tx, ty);
+}
+
+/* put another weapon in the place of this one */
+void item_replace(WORD idx, UBYTE val, UBYTE plus)
+{
+    Item *it = &rooms[cur_room].items[idx];
+    it->val = val; it->plus = plus;
+    redraw_cell(it->tx, it->ty);
 }
 
 /* quality: 0 = monster drop, 1 = chest, 2 = big chest */
@@ -225,6 +260,15 @@ static void rock_rect(WORD x0, WORD y0, WORD w, WORD h)
             if (x > 0 && y > 1 && x < ROOM_W - 1 && y < ROOM_H - 2) sem[y][x] = S_ROCK;
 }
 
+/* the same without the margin, to build bigger shapes out of parts (at least 2 wide) */
+static void rock_fill(WORD x0, WORD y0, WORD w, WORD h)
+{
+    WORD x, y;
+    for (y = y0; y < y0 + h; y++)
+        for (x = x0; x < x0 + w; x++)
+            if (x > 0 && y > 1 && x < ROOM_W - 1 && y < ROOM_H - 2) sem[y][x] = S_ROCK;
+}
+
 static UBYTE rock_tile(WORD x, WORD y)
 {
     BOOL n = !is_rock(x, y - 1), e = !is_rock(x + 1, y), s = !is_rock(x, y + 1), w = !is_rock(x - 1, y);
@@ -250,36 +294,98 @@ static void put_obj(Room *r, WORD x, WORD y, UBYTE t)
         !solid_tab[r->floor[y][x]] && !r->obj[y][x]) r->obj[y][x] = t;
 }
 
+/* room layouts; the ones marked * have rock in the middle of the room */
+enum { L_OPEN, L_BLOCKS, L_BAR /* * */, L_PAIR, L_STORE, L_CRYPT, L_LIBRARY, L_FORGE, L_RANDOM,
+       L_THREE, L_PILLARS, L_AISLES, L_CHAMBER, L_ZIGZAG, L_CROSS /* * */, L_STEPS, L_ALCOVES,
+       L_STREETS, L_GRAVES, L_BANQUET, L_CELLAR, NUM_LAYOUTS };
+
+/* every theme has layouts of its own that turn up more often */
+static WORD pick_layout(const Room *r)
+{
+    static const UBYTE fav[NUM_BIOMES][3] = {
+        { L_PILLARS, L_BLOCKS,  L_BANQUET }, /* sandstone halls    */
+        { L_CRYPT,   L_GRAVES,  L_ALCOVES }, /* grey crypts        */
+        { L_RANDOM,  L_STEPS,   L_PAIR },    /* mossy caverns      */
+        { L_CROSS,   L_CHAMBER, L_STREETS }, /* flooded vaults     */
+        { L_RANDOM,  L_ZIGZAG,  L_CELLAR },  /* amber mines        */
+        { L_STEPS,   L_THREE,   L_OPEN },    /* frozen depths      */
+        { L_ZIGZAG,  L_STREETS, L_STORE },   /* toxic sewers       */
+        { L_GRAVES,  L_ALCOVES, L_AISLES },  /* crimson catacombs  */
+        { L_FORGE,   L_BLOCKS,  L_AISLES },  /* infernal forge     */
+        { L_GRAVES,  L_CRYPT,   L_CHAMBER }, /* bone ossuary       */
+        { L_CROSS,   L_CHAMBER, L_PILLARS }, /* void sanctum       */
+        { L_PILLARS, L_BANQUET, L_LIBRARY }, /* golden temple      */
+    };
+    WORD l = RND(100) < 45 ? fav[BIOME_OF(hero.depth)][RND(3)] : RND(NUM_LAYOUTS);
+    /* the stairs and captives stand in the middle */
+    if (l == L_CROSS && (r->type == RT_STAIRS || r->type == RT_CAPTIVE)) l = L_CHAMBER;
+    return l;
+}
+
 static void interior(Room *r, WORD pattern, BOOL objects)
 {
     WORD i, x, y;
     if (!objects) {                   /* rock layout */
         switch (pattern) {
-        case 1: rock_rect(4, 3, 2, 2); rock_rect(14, 3, 2, 2); rock_rect(4, 8, 2, 2); rock_rect(14, 8, 2, 2); break;
-        case 2: rock_rect(7, 5, 6, 2); break;
-        case 3: rock_rect(3, 4, 3, 3); rock_rect(14, 7, 3, 3); break;
-        case 8: for (i = 0; i < 3; i++) rock_rect(2 + RND(14), 3 + RND(6), 2 + RND(2), 2); break;
-        case 9: rock_rect(5, 3, 2, 3); rock_rect(13, 3, 2, 3); rock_rect(9, 8, 2, 2); break;
+        case L_BLOCKS: rock_rect(4, 3, 2, 2); rock_rect(14, 3, 2, 2); rock_rect(4, 8, 2, 2); rock_rect(14, 8, 2, 2); break;
+        case L_BAR: rock_rect(7, 5, 6, 2); break;
+        case L_PAIR: rock_rect(3, 4, 3, 3); rock_rect(14, 7, 3, 3); break;
+        case L_RANDOM: for (i = 0; i < 3; i++) rock_rect(2 + RND(14), 3 + RND(6), 2 + RND(2), 2); break;
+        case L_THREE: rock_rect(5, 3, 2, 3); rock_rect(13, 3, 2, 3); rock_rect(9, 8, 2, 2); break;
+        case L_PILLARS:                        /* two rows of low pillars */
+            for (x = 3; x <= 15; x += 4) { rock_fill(x, 4, 2, 1); rock_fill(x, 9, 2, 1); }
+            break;
+        case L_AISLES:                         /* two walls, open in the middle */
+            rock_fill(5, 3, 2, 3); rock_fill(13, 3, 2, 3); rock_fill(5, 9, 2, 2); rock_fill(13, 9, 2, 2); break;
+        case L_CHAMBER:                        /* an inner room, open on all sides */
+            rock_fill(5, 4, 3, 1); rock_fill(5, 5, 2, 1); rock_fill(12, 4, 3, 1); rock_fill(13, 5, 2, 1);
+            rock_fill(5, 9, 2, 1); rock_fill(5, 10, 3, 1); rock_fill(13, 9, 2, 1); rock_fill(12, 10, 3, 1); break;
+        case L_ZIGZAG:                         /* long walls that send you left and right */
+            rock_fill(3, 4, 9, 1); rock_fill(8, 9, 9, 1); break;
+        case L_CROSS: rock_fill(5, 6, 10, 2); rock_fill(9, 4, 2, 6); break;
+        case L_STEPS: rock_fill(3, 3, 2, 2); rock_fill(6, 5, 2, 2); rock_fill(12, 6, 2, 2); rock_fill(15, 8, 2, 2); break;
+        case L_ALCOVES:                        /* walls sticking out from both sides */
+            rock_fill(1, 4, 4, 1); rock_fill(15, 4, 4, 1); rock_fill(1, 9, 4, 1); rock_fill(15, 9, 4, 1); break;
+        case L_STREETS:                        /* four big blocks */
+            rock_fill(3, 3, 4, 2); rock_fill(13, 3, 4, 2); rock_fill(3, 8, 4, 3); rock_fill(13, 8, 4, 3); break;
         }
         return;
     }
     switch (pattern) {
-    case 4:                                    /* storeroom */
+    case L_STORE:
         for (i = 0; i < 8; i++) put_obj(r, 2 + RND(16), RND(2) ? 2 : 11, RND(3) ? TL_BARREL : TL_TABLE);
         put_obj(r, 5, 6, TL_TABLE); put_obj(r, 6, 6, TL_TABLE); put_obj(r, 5, 7, TL_STOOL);
         break;
-    case 5:                                    /* crypt */
+    case L_CRYPT:
         for (y = 4; y <= 10; y += 3)
             for (x = 3; x <= 16; x += 4)
                 if (RND(3)) put_obj(r, x, y, RND(2) ? TL_TOMB : TL_CROSS);
         break;
-    case 6:                                    /* library */
+    case L_LIBRARY:
         for (x = 2; x < 18; x++) if (x < 8 || x > 11) put_obj(r, x, 2, RND(2) ? TL_SHELF : 75);
         put_obj(r, 8, 6, TL_TABLE); put_obj(r, 11, 7, TL_TABLE); put_obj(r, 9, 6, TL_STOOL);
         break;
-    case 7:                                    /* forge */
+    case L_FORGE:
         put_obj(r, 4, 4, TL_ANVIL); put_obj(r, 15, 9, TL_ANVIL);
         for (i = 0; i < 4; i++) put_obj(r, 2 + i, 11, TL_BARREL);
+        break;
+    case L_GRAVES:                             /* tidy rows of graves with a path */
+        for (y = 3; y <= 11; y += 2)
+            for (x = 3; x <= 16; x += 2)
+                if ((x < 8 || x > 11) && RND(8)) put_obj(r, x, y, RND(4) ? TL_TOMB : TL_CROSS);
+        break;
+    case L_BANQUET:                            /* two long tables */
+        for (x = 4; x <= 15; x++) {
+            if (x == 9 || x == 10) continue;
+            put_obj(r, x, 4, TL_TABLE); put_obj(r, x, 10, TL_TABLE);
+            if (RND(2)) put_obj(r, x, 5, TL_STOOL);
+            if (RND(2)) put_obj(r, x, 9, TL_STOOL);
+        }
+        break;
+    case L_CELLAR:                             /* stacks of barrels */
+        for (y = 3; y <= 11; y += 3)
+            for (x = 3; x <= 15; x += 4)
+                if (RND(6)) { put_obj(r, x, y, TL_BARREL); put_obj(r, x + 1, y, TL_BARREL); if (RND(2)) put_obj(r, x, y + 1, TL_BARREL); }
         break;
     default:                                   /* a little clutter */
         for (i = RND(3); i > 0; i--) put_obj(r, 2 + RND(16), 3 + RND(8), RND(2) ? TL_BARREL : TL_STOOL);
@@ -359,10 +465,54 @@ static void finish_room(Room *r)
     for (y = 3; y < ROOM_H - 1; y++)
         for (x = 1; x < ROOM_W - 1; x++)
             if (r->floor[y][x] == TL_FACE && RND(6) == 0) r->floor[y][x] = T_TORCH;
+    /* the theme's own ornaments, not two of the same next to each other */
+    for (y = 1; y < ROOM_H - 1; y++)
+        for (x = 1; x < ROOM_W - 1; x++)
+            if (r->floor[y][x] == TL_FACE && RND(5) == 0) {
+                UBYTE t = (UBYTE)(SC_WALL + RND(2));
+                if (r->floor[y][x - 1] != t) r->floor[y][x] = t;
+            }
     /* keep door approaches clear of furniture */
     for (d = 0; d < 4; d++)
         if (r->doors & (1 << d))
             for (c = 0; c < 2; c++) r->obj[door_inner[d][c][1]][door_inner[d][c][0]] = 0;
+}
+
+static BOOL plain_floor(const Room *r, WORD x, WORD y)
+{
+    UBYTE t = r->floor[y][x];
+    return x > 0 && x < ROOM_W - 1 && y > 1 && y < ROOM_H - 1 &&
+           (t == TL_FLOOR || t == TL_FLOOR2 || t == TL_FLOOR3 || t == 50);
+}
+
+/* the theme's scenery: props along the walls, details on the floor */
+static void scenery(Room *r)
+{
+    WORD i, k, x, y, n = 2 + RND(3);
+    for (i = 0; i < n; i++) {
+        if (RND(3)) { x = 1 + RND(18); y = RND(2) ? 2 : 12; }     /* mostly at the edge, out of the way */
+        else { x = 3 + RND(14); y = 3 + RND(8); }
+        put_obj(r, x, y, (UBYTE)(SC_PROP + RND(2)));
+    }
+    for (i = 0, n = 1 + RND(2); i < 8 && n; i++) {
+        x = 1 + RND(17); y = 2 + RND(10);
+        /* the stairs and captives stand in the middle */
+        if ((r->type == RT_STAIRS || r->type == RT_CAPTIVE) && x > 6 && x < 12 && y > 3 && y < 9) continue;
+        for (k = 0; k < 4; k++)
+            if (!plain_floor(r, x + (k & 1), y + (k >> 1)) || r->obj[y + (k >> 1)][x + (k & 1)]) break;
+        if (k < 4) continue;
+        for (k = 0; k < 4; k++) r->floor[y + (k >> 1)][x + (k & 1)] = (UBYTE)(SC_BIG + k);
+        n--;
+    }
+    for (i = 4 + RND(5); i > 0; i--) {
+        x = 1 + RND(18); y = 2 + RND(11);
+        if (!plain_floor(r, x, y)) continue;
+        k = SC_FLOOR + RND(2);
+        if (BIOME_OF(hero.depth) == BIOME_MINES && k == SC_FLOOR + 1) {
+            if (i & 1) continue;               /* rails: a few long tracks */
+            for (n = 4 + RND(8); n > 0 && x < ROOM_W - 1 && plain_floor(r, x, y); n--, x++) r->floor[y][x] = (UBYTE)k;
+        } else r->floor[y][x] = (UBYTE)k;
+    }
 }
 
 static void compute_shade(Room *r)
@@ -383,7 +533,7 @@ static void build_room(Room *r)
 {
     WORD x, y, d, c, tries;
     for (tries = 0; tries < 40; tries++) {
-        WORD pattern = (tries > 25 || r->type == RT_START) ? 0 : RND(10);
+        WORD pattern = (tries > 25 || r->type == RT_START) ? L_OPEN : pick_layout(r);
         for (y = 0; y < ROOM_H; y++)
             for (x = 0; x < ROOM_W; x++) {
                 sem[y][x] = (x == 0 || y == 0 || x == ROOM_W - 1 || y == ROOM_H - 1) ? S_ROCK : S_FLOOR;
@@ -403,6 +553,7 @@ static void build_room(Room *r)
 
         finish_room(r);
         interior(r, pattern, 1);
+        scenery(r);
 
         if (r->type == RT_STAIRS) r->obj[6][9] = TL_STAIRS, r->obj[6][10] = 0;
         /* spawn point and the two cells inside every doorway stay clear */
@@ -443,7 +594,7 @@ void floor_generate(WORD depth)
     WORD order[MAX_ROOMS];
 
     if (!solid_tab[TL_WALL]) { init_solid(); solid_tab[TL_WALL] = 1; }
-    gfx_set_biome(((depth - 1) / 3) % NUM_BIOMES);
+    gfx_set_biome(BIOME_OF(depth));
     grid_w = depth <= 2 ? 3 : 4;
     grid_h = depth <= 4 ? 3 : 4;
     target = MIN(grid_w * grid_h, 4 + depth);
@@ -528,8 +679,8 @@ void floor_generate(WORD depth)
 /* dungeon theme, transposed per biome */
 void music_for_floor(void)
 {
-    static const BYTE tr[NUM_BIOMES] = { 0, -2, 3, -5, 1, -3 };
-    music_play(SONG_DUNGEON, tr[((hero.depth - 1) / 3) % NUM_BIOMES]);
+    static const BYTE tr[NUM_BIOMES] = { 0, -2, 3, -4, 2, -5, 4, -1, 1, -6, -3, 5 };
+    music_play(SONG_DUNGEON, tr[BIOME_OF(hero.depth)]);
 }
 
 void room_lock(BOOL lock)
@@ -545,6 +696,20 @@ void room_lock(BOOL lock)
     if (r->doors & DOOR_E) { room_set_tile(19, 6, lock ? TL_DOOR : TL_FLOOR); room_set_tile(19, 7, lock ? TL_DOOR : TL_FLOOR); }
 }
 
+/* torches light the wall and the floor below them; so does whatever glows in this theme */
+static void light_room(const Room *r)
+{
+    WORD x, y, b = BIOME_OF(hero.depth);
+    BOOL glow = biome_flow[b] && b != BIOME_FLOODED;
+    gfx_lights_clear();
+    for (y = 0; y < ROOM_H; y++)
+        for (x = 0; x < ROOM_W; x++) {
+            if (r->floor[y][x] == T_TORCH) gfx_lights_add(x * 16 + 8, y * 16 + 18, LIGHT_TORCH);
+            else if (glow && r->floor[y][x] == SC_BIG) gfx_lights_add(x * 16 + 16, y * 16 + 16, LIGHT_GLOW);
+        }
+    gfx_lights_done();
+}
+
 void room_draw(void)
 {
     Room *r = &rooms[cur_room];
@@ -553,6 +718,7 @@ void room_draw(void)
         for (x = 0; x < ROOM_W; x++) { paint_cell(r, x, y); solid_update(x, y); }
     gfx_show_bg(0, PLAY_H);
     gfx_reset_dirty();
+    light_room(r);
 }
 
 /* tiny map in the HUD: 6x4 px per room */

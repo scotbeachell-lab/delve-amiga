@@ -41,6 +41,12 @@
 #define TL_STATUE  7
 #define TL_FOUNTAIN 8
 #define TL_CRATE   82
+/* the theme's own scenery, in the order of tools/scenery.py: these codes stand for a
+ * different picture in every theme */
+#define SC_WALL    246             /* 2 wall faces                              */
+#define SC_PROP    248             /* 2 props that block the way                */
+#define SC_FLOOR   250             /* 2 floor details                           */
+#define SC_BIG     252             /* 4 tiles that form a floor detail of 2x2   */
 
 /* ---------------------------------------------------------------- items */
 enum { IK_NONE, IK_GOLD, IK_POTION, IK_VITALITY, IK_STRENGTH, IK_ELIXIR,
@@ -109,6 +115,12 @@ typedef struct { UBYTE alive, var, kind, pad; UWORD tile, alt; WORD x, y, life; 
 #define MAX_FX 16
 extern Fx fxs[MAX_FX];
 
+/* what flies about and stays on the floor, in the order of SPLATS in tools/convert.py */
+enum { SPLAT_BLOOD, SPLAT_SLIME, SPLAT_GHOST, SPLAT_BURN, SPLAT_WOOD };
+typedef struct { WORD x, y, z, vx, vy, vz; UBYTE life, tile; } Bit;    /* x, y on the ground, 1/16 px */
+#define MAX_BITS 10
+extern Bit bits[MAX_BITS];
+
 /* ---------------------------------------------------------------- hero */
 typedef struct {
     WORD weapon, wplus, armor, atkbonus;
@@ -133,6 +145,7 @@ typedef struct {
     UBYTE boss, nitems, dist, pad;
     UBYTE floor[ROOM_H][ROOM_W];      /* opaque layer: floor, rock, wall faces, doors */
     UBYTE obj[ROOM_H][ROOM_W];        /* transparent layer: furniture, chests, stairs */
+    UBYTE splat[ROOM_H][ROOM_W];      /* marks left by fights: 1 + number of the T_SPLAT tile */
     UBYTE shade[ROOM_H][ROOM_W];      /* baked shadow: 1 top, 2 left, 3 both, +4 drop */
     Item items[MAX_ITEMS];
 } Room;
@@ -143,6 +156,9 @@ extern UBYTE room_locked;
 extern WORD captive_x, captive_y;     /* pixel pos of captive in current room */
 
 /* ---------------------------------------------------------------- level.c */
+#define BIOME_OF(depth) ((((depth) - 1) / 2) % NUM_BIOMES)     /* a new theme every 2 floors */
+#define BIOME_FLOODED 3
+#define BIOME_MINES 4
 void floor_generate(WORD depth);
 void room_draw(void);
 void room_set_tile(WORD tx, WORD ty, UBYTE t);
@@ -157,12 +173,15 @@ extern UBYTE solid_map[16 * 32];
 void room_lock(BOOL lock);
 BOOL item_drop(WORD tx, WORD ty, UBYTE kind, UBYTE val, UBYTE plus);
 void item_remove(WORD idx);
+void item_replace(WORD idx, UBYTE val, UBYTE plus);
 void item_random_drop(WORD tx, WORD ty, WORD quality);
 WORD item_at(WORD tx, WORD ty);
 UBYTE item_tile(const Item *it);
 void minimap_draw(void);
 void music_for_floor(void);
 void room_set_obj(WORD tx, WORD ty, UBYTE t);
+void room_splat(WORD px, WORD py, UBYTE kind, BOOL big);
+BOOL tile_breaks(UBYTE t);
 
 /* ---------------------------------------------------------------- actors.c */
 void party_new_game(void);
@@ -184,6 +203,7 @@ void hud_dirty(void);
 void message(const char *s, WORD frames);
 void message2(const char *a, const char *b, WORD frames);
 void message_tick(void);
+void hud_prompt(const char *s, UWORD col);   /* stays on the status line until "" */
 
 /* ---------------------------------------------------------------- state */
 enum { EV_NONE, EV_NEXT_FLOOR, EV_DEAD, EV_QUIT };

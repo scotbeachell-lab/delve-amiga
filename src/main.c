@@ -70,7 +70,12 @@ static UWORD bot_input(void)
     if (tx >= 0) {
         if (best < 22 || weapons[hero.weapon].proj) in |= IN_FIRE;
     } else if (rooms[cur_room].nitems) {
-        tx = rooms[cur_room].items[0].tx * 16 + 8; ty = rooms[cur_room].items[0].ty * 16 + 8;
+        const Item *it = &rooms[cur_room].items[0];
+        tx = it->tx * 16 + 8; ty = it->ty * 16 + 8;
+        if (it->kind == IK_WEAPON && item_at(px >> 4, py >> 4) == 0) {
+            if (weapon_power(it->val, it->plus) <= weapon_power(hero.weapon, hero.wplus)) return IN_FIRE2;
+            return (frame_count & 8) ? IN_FIRE2 : 0;      /* better: tap to swap */
+        }
     } else if (rooms[cur_room].captive && party_size() < MAX_ALLIES) {
         tx = captive_x + 8; ty = captive_y + 9;
     } else if (rooms[cur_room].type == RT_STAIRS) {
@@ -151,7 +156,7 @@ static void text_center(WORD y, const char *s, UWORD col)
 static void draw_frame(void)
 {
     WORD x, y;
-    gfx_gradient(1);
+    gfx_menu_mode(1);
     for (y = 0; y < 16; y++)
         for (x = 0; x < 20; x++) {
             UBYTE t = ((x * 7 + y * 3) % 11) == 0 ? TL_FLOOR2 : TL_FLOOR;
@@ -269,7 +274,7 @@ static WORD play_floor(void)
     str_cpy(buf, "FLOOR ");
     fmt_int(buf + 6, hero.depth);
     str_cat(buf, " - ");
-    str_cat(buf, hero.depth % 5 == 0 ? "A BOSS LURKS HERE" : biome_name[((hero.depth - 1) / 3) % NUM_BIOMES]);
+    str_cat(buf, hero.depth % 5 == 0 ? "A BOSS LURKS HERE" : biome_name[BIOME_OF(hero.depth)]);
     message(buf, 150);
     hud_update();
     actors_draw();

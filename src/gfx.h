@@ -54,11 +54,23 @@ void gfx_text2x_all(WORD x, WORD y, const char *s, UWORD col);
 
 void gfx_swap(void);                /* show backbuf at the next VBL */
 void gfx_fade(WORD level);           /* 0 = black .. 16 = full */
-void gfx_gradient(BOOL on);          /* panel gradient above the HUD: menus only, it costs time */
+void gfx_menu_mode(BOOL on);         /* on: panel gradient above the HUD (it costs time) and no
+                                        torchlight. Only while the screen is black */
 void gfx_set_biome(WORD b);          /* re-tint walls/floors */
 void gfx_shake(WORD frames, WORD amp);
 void gfx_shadow(UBYTE *buf, WORD x, WORD y, UWORD sh);
 void gfx_reset_dirty(void);
+
+/* torchlight: an eighth bitplane of its own that marks the dark parts of the room */
+enum { LIGHT_TORCH, LIGHT_GLOW };
+void gfx_lights_clear(void);                    /* new room, all dark ... */
+void gfx_lights_add(WORD x, WORD y, WORD kind); /* ... with these lights (x multiple of 8) */
+void gfx_lights_done(void);
+/* moving lights in backbuf, every frame; the hero's comes first */
+enum { LIGHT_HERO, LIGHT_FLASH, LIGHT_MAGIC, MOVING_LIGHTS };
+typedef struct { WORD x, y, kind; } Light;
+#define MAX_LIGHTS 3
+void gfx_light(const Light *l, WORD n);
 
 /* text helpers */
 char *fmt_int(char *dst, LONG v);
