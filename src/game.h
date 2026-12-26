@@ -115,6 +115,12 @@ typedef struct { UBYTE alive, var, kind, pad; UWORD tile, alt; WORD x, y, life; 
 #define MAX_FX 16
 extern Fx fxs[MAX_FX];
 
+/* what flies about and stays on the floor, in the order of SPLATS in tools/convert.py */
+enum { SPLAT_BLOOD, SPLAT_SLIME, SPLAT_GHOST, SPLAT_BURN, SPLAT_WOOD };
+typedef struct { WORD x, y, z, vx, vy, vz; UBYTE life, tile; } Bit;    /* x, y on the ground, 1/16 px */
+#define MAX_BITS 10
+extern Bit bits[MAX_BITS];
+
 /* ---------------------------------------------------------------- hero */
 typedef struct {
     WORD weapon, wplus, armor, atkbonus;
@@ -139,6 +145,7 @@ typedef struct {
     UBYTE boss, nitems, dist, pad;
     UBYTE floor[ROOM_H][ROOM_W];      /* opaque layer: floor, rock, wall faces, doors */
     UBYTE obj[ROOM_H][ROOM_W];        /* transparent layer: furniture, chests, stairs */
+    UBYTE splat[ROOM_H][ROOM_W];      /* marks left by fights: 1 + number of the T_SPLAT tile */
     UBYTE shade[ROOM_H][ROOM_W];      /* baked shadow: 1 top, 2 left, 3 both, +4 drop */
     Item items[MAX_ITEMS];
 } Room;
@@ -150,6 +157,7 @@ extern WORD captive_x, captive_y;     /* pixel pos of captive in current room */
 
 /* ---------------------------------------------------------------- level.c */
 #define BIOME_OF(depth) ((((depth) - 1) / 2) % NUM_BIOMES)     /* a new theme every 2 floors */
+#define BIOME_FLOODED 3
 #define BIOME_MINES 4
 void floor_generate(WORD depth);
 void room_draw(void);
@@ -172,6 +180,8 @@ UBYTE item_tile(const Item *it);
 void minimap_draw(void);
 void music_for_floor(void);
 void room_set_obj(WORD tx, WORD ty, UBYTE t);
+void room_splat(WORD px, WORD py, UBYTE kind, BOOL big);
+BOOL tile_breaks(UBYTE t);
 
 /* ---------------------------------------------------------------- actors.c */
 void party_new_game(void);

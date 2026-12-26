@@ -8,6 +8,7 @@
 Actor actors[MAX_ACTORS];
 Proj projs[MAX_PROJ];
 Fx fxs[MAX_FX];
+Bit bits[MAX_BITS];
 Hero hero;
 
 static WORD swing_timer;          /* frames the weapon swing is shown */
@@ -46,6 +47,53 @@ static void fx_number(WORD x, WORD y, WORD n)
         fx_spawn_k(x + 3, y, T_DIGIT0 + n % 10, VAR_NORMAL, 28, FX_FLOAT);
     } else fx_spawn_k(x, y, T_DIGIT0 + n, VAR_NORMAL, 28, FX_FLOAT);
 }
+
+static WORD nlist;                /* sprites in the last frame */
+#define BUSY (nlist > 26)         /* a crowded room: fewer extras, so that it stays fast */
+
+/* n bits flying apart from a point on the floor; if there are too many, some are left out */
+static void bits_spawn(WORD x, WORD y, UBYTE kind, WORD n)
+{
+    Bit *b = bits, *end = bits + (BUSY ? 4 : MAX_BITS);
+    if (BUSY) n = (n + 1) / 2;
+    for (; b < end && n > 0; b++) {
+        if (b->life) continue;
+        b->x = (x - 8) << 4; b->y = (y - 8) << 4; b->z = 5 << 4;
+        b->vx = RND(49) - 24; b->vy = RND(33) - 16; b->vz = 20 + RND(24);
+        b->life = (UBYTE)(22 + RND(14));
+        b->tile = (UBYTE)(kind * 2 + (n & 1));
+        n--;
+    }
+}
+
+static void bits_update(void)
+{
+    Bit *b;
+    for (b = bits; b < bits + MAX_BITS; b++) {
+        if (!b->life) continue;
+        b->life--;
+        b->x += b->vx; b->y += b->vy;
+        if (solid_px((b->x >> 4) + 8, (b->y >> 4) + 8, 0)) {       /* off the wall */
+            b->x -= b->vx; b->y -= b->vy;
+            b->vx = -b->vx / 2; b->vy = -b->vy / 2;
+        }
+        b->z += b->vz; b->vz -= 4;
+        if (b->z < 0) { b->z = 0; b->vz = b->vz < -12 ? -b->vz / 2 : 0; b->vx /= 2; b->vy /= 2; }
+    }
+}
+
+/* a flash of light where magic hits something */
+static struct { WORD x, y, life; } flash[2];
+static void flash_spawn(WORD x, WORD y)
+{
+    WORD i = flash[0].life > flash[1].life;
+    flash[i].x = x; flash[i].y = y; flash[i].life = 7;
+}
+
+static const UBYTE mon_splat[NUM_MONS] = { SPLAT_BLOOD, SPLAT_BLOOD, SPLAT_SLIME, SPLAT_SLIME, SPLAT_GHOST,
+    SPLAT_BLOOD, SPLAT_BURN, SPLAT_BLOOD, SPLAT_BLOOD, SPLAT_WOOD };
+
+#define IS_MAGIC(t) ((t) == T_ORB || (t) == T_FIREBALL || (t) == T_BOLT)
 
 static void proj_spawn(UBYTE team, UBYTE tile, WORD x, WORD y, WORD tx, WORD ty, WORD speed, WORD dmg)
 {
@@ -275,6 +323,8 @@ void actors_enter_room(WORD fromdir)
 
     for (i = 0; i < MAX_PROJ; i++) projs[i].alive = 0;
     for (i = 0; i < MAX_FX; i++) fxs[i].alive = 0;
+    for (i = 0; i < MAX_BITS; i++) bits[i].life = 0;
+    flash[0].life = flash[1].life = 0;
     for (i = ACT_MON0; i < MAX_ACTORS; i++) actors[i].alive = 0;
     swing_timer = 0;
 
@@ -350,6 +400,11 @@ static void monster_die(Actor *m)
         } else fx_spawn_k(PX(m), PY(m), T_SMOKE0, VAR_NORMAL, 18, FX_SMOKE);
     }
     if (m->boss) gfx_shake(25, 3);
+    bits_spawn(CX(m), CY(m) + 4, mon_splat[m->cls], m->boss ? MAX_BITS : 4);
+    room_splat(CX(m), CY(m) + 4, mon_splat[m->cls], 1);
+    if (m->boss)
+        for (i = 0; i < 4; i++)
+            room_splat(CX(m) + (i & 1 ? 16 : -16), CY(m) + 4 + (i & 2 ? 16 : -16), mon_splat[m->cls], RND(2));
     hero.kills++;
     hero_gain_xp((WORD)(d->xp * (2 + hero.depth / 2) * (m->champion ? 2 : 1) / 2));
     drops = m->boss ? 5 : m->champion ? 2 : 1;
@@ -376,6 +431,11 @@ static void actor_damage(Actor *a, WORD dmg, Actor *from)
     a->hurt_anim = 5;
     fx_spawn_k(PX(a), PY(a) - 2, T_SPARK0, VAR_NORMAL, 8, FX_SPARK);
     fx_number(PX(a), PY(a) - 10, dmg);
+    if (a->hp > 0) {
+        UBYTE kind = a->team == TEAM_BAD ? mon_splat[a->cls] : SPLAT_BLOOD;
+        bits_spawn(CX(a), CY(a) + 4, kind, 2);
+        if (RND(3) == 0) room_splat(CX(a), CY(a) + 4, kind, 0);
+    }
     if (a == &actors[0]) gfx_shake(8, 2);
     else if (a->boss) gfx_shake(4, 1);
     if (from) {     /* knockback away from attacker */
@@ -411,6 +471,18 @@ static WORD nearest_enemy(Actor *a, WORD maxd)
         if (d < bd) { bd = d; best = i; }
     }
     return best;
+}
+
+/* break what stands in this cell, if it can break */
+static BOOL smash(WORD tx, WORD ty)
+{
+    if (tx < 0 || ty < 0 || tx >= ROOM_W || ty >= ROOM_H || !tile_breaks(rooms[cur_room].obj[ty][tx])) return 0;
+    room_set_obj(tx, ty, 0);
+    bits_spawn(tx * 16 + 8, ty * 16 + 12, SPLAT_WOOD, 6);
+    room_splat(tx * 16 + 8, ty * 16 + 8, SPLAT_WOOD, 1);
+    sound_play(SFX_HIT, 4);
+    if (RND(100) < 15) item_drop(tx, ty, IK_GOLD, (UBYTE)(1 + RND(3) + hero.depth / 3), 0);
+    return 1;
 }
 
 static void melee_hit(Actor *a, WORD reach, WORD dmg, WORD facing)
@@ -634,7 +706,11 @@ static void player_update(UWORD in, UWORD pressed)
                        CX(p) + vx[p->facing] * 100, CY(p) - 2 + vy[p->facing] * 100, 48, dmg);
             sound_play(SFX_MAGIC, 4);
         } else {
+            static const BYTE sx[4] = { 0, 1, 0, -1 }, sy[4] = { -1, 0, 1, 0 };
+            WORD far = 6 + w->reach;
             melee_hit(p, w->reach, dmg, p->facing);
+            if (!smash((CX(p) + sx[p->facing] * 12) >> 4, (CY(p) + sy[p->facing] * 12) >> 4))
+                smash((CX(p) + sx[p->facing] * far) >> 4, (CY(p) + sy[p->facing] * far) >> 4);
             sound_play(SFX_SWING, 2);
         }
         swing_timer = 9;
@@ -839,7 +915,18 @@ static void projs_update(void)
         if (!p->alive) continue;
         p->x += p->vx; p->y += p->vy;
         cx = (p->x >> 4) + 8; cy = (p->y >> 4) + 8;
-        if (--p->life <= 0 || solid_px(cx, cy, 0)) { p->alive = 0; continue; }
+        if (--p->life <= 0) { p->alive = 0; continue; }
+        if (solid_px(cx, cy, 0)) {
+            p->alive = 0;
+            if (IS_MAGIC(p->tile)) {
+                WORD bx = cx - (p->vx >> 3), by = cy - (p->vy >> 3);        /* just before the wall */
+                flash_spawn(bx, by);
+                fx_spawn_k(bx - 8, by - 8, T_SPARK0, VAR_NORMAL, 8, FX_SPARK);
+                if (p->tile == T_FIREBALL) room_splat(bx, by, SPLAT_BURN, 0);
+            }
+            if (p->team == TEAM_GOOD) smash(cx >> 4, cy >> 4);
+            continue;
+        }
         for (j = (p->team == TEAM_GOOD ? ACT_MON0 : 0); j < (p->team == TEAM_GOOD ? MAX_ACTORS : ACT_MON0); j++) {
             Actor *a = &actors[j];
             if (!a->alive) continue;
@@ -847,6 +934,7 @@ static void projs_update(void)
                 Actor src;
                 src.x = p->x - p->vx * 4; src.y = p->y - p->vy * 4;
                 actor_damage(a, p->dmg, &src);
+                if (IS_MAGIC(p->tile)) flash_spawn(cx, cy);
                 p->alive = 0;
                 break;
             }
@@ -879,6 +967,8 @@ void actors_update(UWORD in, UWORD pressed)
         if (actors[i].alive) monster_update(&actors[i]);
     separate();
     projs_update();
+    bits_update();
+    for (i = 0; i < 2; i++) if (flash[i].life) flash[i].life--;
     for (i = 0; i < MAX_FX; i++)
         if (fxs[i].alive) {
             Fx *f = &fxs[i];
@@ -909,7 +999,6 @@ void actors_update(UWORD in, UWORD pressed)
 
 /* ------------------------------------------------------------------ drawing */
 static Bob list[MAXBOBS], *order[MAXBOBS];      /* order: back to front */
-static WORD nlist;
 
 static void add_draw(WORD x, WORD y, WORD key, UWORD tile, UBYTE var, UBYTE shadow)
 {
@@ -949,11 +1038,32 @@ static UWORD actor_frame(Actor *a, WORD i, UBYTE base, WORD *bob)
     return anim_tab[slot][left][f];
 }
 
+/* the hero's light, then flashes and flying magic outside of it, as many as there is time for */
+static void lights_draw(void)
+{
+    static Light l[MAX_LIGHTS];
+    WORD i, n = 1, max = BUSY ? 2 : MAX_LIGHTS, hx = PX(&actors[0]) + 8, hy = PY(&actors[0]) + 8;
+    l[0].x = hx; l[0].y = hy; l[0].kind = LIGHT_HERO;
+    for (i = 0; i < 2; i++)
+        if (flash[i].life && n < max) {
+            l[n].x = flash[i].x; l[n].y = flash[i].y;
+            l[n++].kind = flash[i].life > 3 ? LIGHT_FLASH : LIGHT_MAGIC;
+        }
+    for (i = 0; i < MAX_PROJ && n < max; i++)
+        if (projs[i].alive && IS_MAGIC(projs[i].tile)) {
+            WORD x = (projs[i].x >> 4) + 8, y = (projs[i].y >> 4) + 8;
+            if (approx_dist(x - hx, y - hy) < 16) continue;
+            l[n].x = x; l[n].y = y; l[n++].kind = LIGHT_MAGIC;
+        }
+    gfx_light(l, n);
+}
+
 void actors_draw(void)
 {
     WORD i;
     Actor *p = &actors[0];
     nlist = 0;
+    lights_draw();                             /* first: the blitter works while we sort */
 
     if (rooms[cur_room].captive) {
         UBYTE t = allydefs[rooms[cur_room].captive - 1].tile;
@@ -1010,6 +1120,11 @@ void actors_draw(void)
             }
             add_draw(projs[i].x >> 4, projs[i].y >> 4, (projs[i].y >> 4) + 1000, t, VAR_NORMAL, 0);
         }
+    for (i = 0; i < MAX_BITS; i++) {
+        Bit *b = &bits[i];
+        if (b->life > 8 || (b->life & 1))           /* they blink before they go */
+            add_draw(b->x >> 4, (b->y - b->z) >> 4, b->y >> 4, T_BIT + b->tile, VAR_NORMAL, 0);
+    }
     for (i = 0; i < MAX_FX; i++)
         if (fxs[i].alive)
             add_draw(fxs[i].x, fxs[i].y, fxs[i].kind == FX_DEATH ? fxs[i].y : fxs[i].y + 2000,

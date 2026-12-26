@@ -1,6 +1,8 @@
 /* AGA display: 320x256, 7 interleaved bitplanes, 4x fetch mode, 24-bit palette.
  * Colours 0-63 are the art, 64-127 the same ones in shadow (the top bitplane).
- * Copper list: bitplane pointers, display setup, 128-colour palette, then a
+ * In rooms an eighth bitplane from a buffer of its own marks what no torch reaches:
+ * 128-255 are the dark version of 0-127.
+ * Copper list: bitplane pointers, display setup, 256-colour palette, then a
  * per-scanline gradient for the panel colour and a bitplane-pointer reload at the
  * HUD line (so the playfield can shake while the HUD stays put). */
 #include <exec/memory.h>
@@ -22,21 +24,34 @@ static UWORD cop_bplptr;       /* top-of-frame BPLxPT moves                  */
 static UWORD cop_hudptr;       /* BPLxPT reload at the HUD line              */
 static UWORD cop_pal;          /* palette                                    */
 static UWORD cop_grad;         /* first gradient line                        */
+static UWORD cop_con0;         /* BPLCON0: 7 or 8 planes                     */
 static UWORD cop_skip;         /* COPJMP2 here skips most of the gradient     */
 static volatile UBYTE swap_pending;
 static UWORD cur;              /* index of back buffer                       */
 static volatile WORD shake_t, shake_amp;
 
 #define COP_WORDS 4200
+#define BANKS (NUM_COLS * 4 / 32)
+#define PTR_WORDS ((PLANES + 1) * 4)         /* pointers of all planes and the light */
 #define COP_NOP 0x01fe         /* a register that does nothing               */
 #define GRAD_WORDS 10          /* words per gradient line: WAIT + 4 MOVEs    */
+#define CON0_MENU ((PLANES << 12) | 0x0201)  /* 7 planes, colour, ECSENA          */
+#define CON0_ROOM 0x0211                     /* 8 planes: the count's top bit is bit 4 */
 #ifndef DDFSTOP_VAL
 #define DDFSTOP_VAL 0x00b8     /* 4x fetch lores: 5 blocks of 64px           */
 #endif
 
+#define SHAKE_MAX 8                          /* lines the playfield can move */
+#define LIGHT_LINES (SCR_H + SHAKE_MAX)      /* the last ones stay clear, for the HUD */
+/* moving lights: radius, lines, words including one for the shift; LIGHT_ order */
+static const struct { WORD r, h, w; } mlight[MOVING_LIGHTS] = { { 46, 108, 8 }, { 30, 62, 5 }, { 20, 42, 4 } };
+#define MLIGHT_WORDS (16 * (108 * 8 + 62 * 5 + 42 * 4))
+
 static ULONG cur_pal[NUM_COLS];
 static volatile UBYTE flow;             /* cycle the scenery colours of this theme  */
-static WORD fade_level = 16;
+static BOOL lights_on;
+
+static UBYTE *lightbuf, *backlight, *frontlight;     /* see "torchlight" below */
 
 /* ------------------------------------------------------------------ copper */
 static void set_ptrs(UWORD at, UBYTE *buf)
@@ -49,12 +64,23 @@ static void set_ptrs(UWORD at, UBYTE *buf)
     }
 }
 
-static void split_rgb(ULONG rgb, WORD level, UWORD *hi, UWORD *lo)
+static void set_light_ptr(UWORD at, UBYTE *p)
 {
-    UWORD r = (UWORD)((rgb >> 16) & 0xff) * level / 16;
-    UWORD g = (UWORD)((rgb >> 8) & 0xff) * level / 16;
-    UWORD b = (UWORD)(rgb & 0xff) * level / 16;
-    *hi = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    copper[at + PLANES * 4 + 1] = (UWORD)((ULONG)p >> 16);
+    copper[at + PLANES * 4 + 3] = (UWORD)(ULONG)p;
+}
+
+static UBYTE faded[256];                      /* v * level / 16: a fade writes 256 colours */
+static void set_fade(WORD level)
+{
+    UWORD i, v = 0;
+    for (i = 0; i < 256; i++, v += level) faded[i] = (UBYTE)(v >> 4);
+}
+
+static inline void split_rgb(ULONG rgb, UWORD *hi, UWORD *lo)
+{
+    UWORD r = faded[(rgb >> 16) & 0xff], g = faded[(rgb >> 8) & 0xff], b = faded[rgb & 0xff];
+    *hi = ((r << 4) & 0xf00) | (g & 0xf0) | (b >> 4);
     *lo = ((r & 15) << 8) | ((g & 15) << 4) | (b & 15);
 }
 
@@ -66,18 +92,69 @@ static ULONG shade(ULONG rgb)
     return ((ULONG)r << 16) | ((ULONG)g << 8) | b;
 }
 
-static void write_color(UWORD i)
+/* a colour by torchlight, which warms the walls and the floor */
+static ULONG lit(UWORD i)
 {
-    UWORD *c = copper + cop_pal;
-    ULONG rgb = i < NUM_COLS ? cur_pal[i] : shade(cur_pal[i - NUM_COLS]);
-    UWORD bank = i >> 5, idx = i & 31;
-    split_rgb(rgb, fade_level, &c[bank * 132 + 2 + idx * 2 + 1], &c[bank * 132 + 66 + 2 + idx * 2 + 1]);
+    ULONG rgb = cur_pal[i];
+    UWORD r, g, b;
+    if (!lights_on || i < ENV_START) return rgb;
+    r = (UWORD)((rgb >> 16) & 0xff); g = (UWORD)((rgb >> 8) & 0xff); b = (UWORD)(rgb & 0xff);
+    r += r >> 4; g += g >> 6; b -= b >> 4;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    return ((ULONG)r << 16) | ((ULONG)g << 8) | b;
 }
 
-static void write_palette(void)
+/* ... and where no light falls: dim and bluish. Characters and items stay easier to see
+ * than the room; flames and whatever glows in this theme keep their full colour. */
+static ULONG dark(UWORD i)
+{
+    ULONG rgb = cur_pal[i];
+    UWORD r, g, b;
+    if ((i >= COL_FLAME0 && i < COL_FLAME0 + 3) || (flow && i > COL_SCENE0)) return rgb;
+    r = (UWORD)((rgb >> 16) & 0xff); g = (UWORD)((rgb >> 8) & 0xff); b = (UWORD)(rgb & 0xff);
+    if (i < ENV_START) { r = r * 11 >> 4; g = g * 11 >> 4; b = b * 13 >> 4; }
+    else { r = r * 9 >> 4; g = g * 9 >> 4; b = (b * 10 >> 4) + 3; }
+    return ((ULONG)r << 16) | ((ULONG)g << 8) | b;
+}
+
+/* All versions of a colour: lit, lit in shadow, dark, dark in shadow. They are worked out
+ * when the colour changes, as a fade step has to write 256 of them. */
+static ULONG full_pal[NUM_COLS * 4];
+
+static void mix_color(UWORD i)
+{
+    full_pal[i] = lit(i);
+    full_pal[i + NUM_COLS] = shade(full_pal[i]);
+    full_pal[i + NUM_COLS * 2] = dark(i);
+    full_pal[i + NUM_COLS * 3] = shade(full_pal[i + NUM_COLS * 2]);
+}
+
+static void mix_palette(void)
 {
     UWORD i;
-    for (i = 0; i < NUM_COLS * 2; i++) write_color(i);
+    for (i = 0; i < NUM_COLS; i++) mix_color(i);
+}
+
+/* change one colour on screen */
+static void write_colors(UWORD i)
+{
+    UWORD k;
+    mix_color(i);
+    for (k = i; k < NUM_COLS * 4; k += NUM_COLS) {
+        UWORD *c = copper + cop_pal + (k >> 5) * 132 + 3 + (k & 31) * 2;
+        split_rgb(full_pal[k], c, c + 66);
+    }
+}
+
+/* the dark half isn't on screen in menus */
+static void write_palette(void)
+{
+    const ULONG *q = full_pal;
+    UWORD *c = copper + cop_pal + 3;
+    WORD bank, i, n = lights_on ? BANKS : BANKS / 2;
+    for (bank = 0; bank < n; bank++, c += 68)
+        for (i = 0; i < 32; i++, c += 2) split_rgb(*q++, c, c + 66);
 }
 
 /* panel colour gradient, one entry per scanline */
@@ -102,8 +179,8 @@ static void write_gradient(void)
 {
     WORD y;
     for (y = 0; y < SCR_H; y++) {
-        UWORD *c = copper + cop_grad + y * GRAD_WORDS + (y >= 256 - 0x2c ? 2 : 0) + (y >= PLAY_H ? PLANES * 4 + 2 : 0);
-        split_rgb(grad_rgb(y), fade_level, &c[5], &c[9]);
+        UWORD *c = copper + cop_grad + y * GRAD_WORDS + (y >= 256 - 0x2c ? 2 : 0) + (y >= PLAY_H ? PTR_WORDS + 2 : 0);
+        split_rgb(grad_rgb(y), &c[5], &c[9]);
     }
 }
 
@@ -114,12 +191,13 @@ static void build_copper(void)
     UWORD gb = COL_HUDBG >> 5, gi = COL_HUDBG & 31;
 #define MOVE(reg, val) do { *c++ = (reg); *c++ = (val); } while (0)
     cop_bplptr = (UWORD)(c - copper);
-    for (i = 0; i < PLANES; i++) {
+    for (i = 0; i <= PLANES; i++) {
         MOVE(BPL1PTH + i * 4, 0);
         MOVE(BPL1PTH + i * 4 + 2, 0);
     }
     MOVE(FMODE, 0x0003);
-    MOVE(BPLCON0, (PLANES << 12) | 0x0201);   /* 7 planes, colour, ECSENA */
+    cop_con0 = (UWORD)(c - copper) + 1;
+    MOVE(BPLCON0, CON0_MENU);
     MOVE(BPLCON1, 0x0000);
     MOVE(BPLCON2, 0x0000);
     MOVE(BPLCON4, 0x0011);
@@ -135,7 +213,7 @@ static void build_copper(void)
         MOVE(0x146 + i * 8, 0);
     }
     cop_pal = (UWORD)(c - copper);
-    for (bank = 0; bank < NUM_COLS * 2 / 32; bank++) {
+    for (bank = 0; bank < BANKS; bank++) {
         MOVE(BPLCON3, (bank << 13) | 0x0c00);
         for (i = 0; i < 32; i++) MOVE(COLOR00 + i * 2, 0);
         MOVE(BPLCON3, (bank << 13) | 0x0e00);   /* LOCT: low nibbles */
@@ -159,7 +237,7 @@ static void build_copper(void)
             *c++ = (UWORD)((((line - 1) & 0xff) << 8) | 0xdf);
             *c++ = 0xfffe;
             cop_hudptr = (UWORD)(c - copper);
-            for (i = 0; i < PLANES; i++) {
+            for (i = 0; i <= PLANES; i++) {
                 MOVE(BPL1PTH + i * 4, 0);
                 MOVE(BPL1PTH + i * 4 + 2, 0);
             }
@@ -184,15 +262,19 @@ static void show_buffer(UBYTE *buf, WORD dy)
     set_ptrs(cop_hudptr, buf + (LONG)PLAY_H * LINEB);
     for (i = 0; i < PLANES; i++)
         REG32(BPL1PTH + i * 4) = (ULONG)(buf + (LONG)dy * LINEB + i * ROWB);
+    set_light_ptr(cop_bplptr, frontlight + (LONG)dy * LINEB);
+    REG32(BPL8PTH) = (ULONG)(frontlight + (LONG)dy * LINEB);
 }
 
 static void init_bobs(void);
+static void init_lights(UBYTE *p);
+#define LIGHT_MEM (LIGHT_LINES * LINEB + 2 * PLAY_H * ROWB + MLIGHT_WORDS * 2)
 
 int gfx_init(void)
 {
     UWORD i;
     init_bobs();
-    chipsize = (ULONG)BUFSIZE * (SCREENS + 1) + 16 + COP_WORDS * 2;
+    chipsize = (ULONG)BUFSIZE * (SCREENS + 1) + 16 + LIGHT_MEM + COP_WORDS * 2;
     chipmem = AllocMem(chipsize, MEMF_CHIP | MEMF_CLEAR);
     if (!chipmem)
         return 0;
@@ -200,17 +282,22 @@ int gfx_init(void)
         UBYTE *p = (UBYTE *)(((ULONG)chipmem + 7) & ~7UL);   /* 64-bit align */
         for (i = 0; i < SCREENS; i++, p += BUFSIZE) screens[i] = p;
         bgbuf = p;
-        copper = (UWORD *)(p + BUFSIZE);
+        init_lights(p + BUFSIZE);
+        copper = (UWORD *)(p + BUFSIZE + LIGHT_MEM);
     }
     for (i = 0; i < NUM_COLS; i++) cur_pal[i] = pal_rgb[i];
     cur = 1;
     frontbuf = screens[0];
     backbuf = screens[1];
     build_copper();
+    set_fade(16);
+    mix_palette();
     write_palette();
     write_gradient();
     set_ptrs(cop_bplptr, frontbuf);
     set_ptrs(cop_hudptr, frontbuf + (LONG)PLAY_H * LINEB);
+    set_light_ptr(cop_bplptr, frontlight);
+    set_light_ptr(cop_hudptr, lightbuf + (LONG)(LIGHT_LINES - (SCR_H - PLAY_H)) * LINEB);
     return 1;
 }
 
@@ -251,7 +338,7 @@ void gfx_vbl(void)
         cur_pal[COL_SCENE0 + 1] = cur_pal[COL_SCENE0 + 2];
         cur_pal[COL_SCENE0 + 2] = cur_pal[COL_SCENE0 + 3];
         cur_pal[COL_SCENE0 + 3] = t;
-        for (i = 1; i < 4; i++) { write_color(COL_SCENE0 + i); write_color(COL_SCENE0 + i + NUM_COLS); }
+        for (i = 1; i < 4; i++) write_colors(COL_SCENE0 + i);
     }
     /* torch flicker: rotate the three flame colours */
     if (++flame_t >= 5) {
@@ -266,8 +353,7 @@ void gfx_vbl(void)
             cur_pal[COL_FLAME0 + 2] = cur_pal[COL_FLAME0 + 1];
             cur_pal[COL_FLAME0 + 1] = t;
         }
-        write_color(COL_FLAME0); write_color(COL_FLAME0 + 1); write_color(COL_FLAME0 + 2);
-        write_color(COL_FLAME0 + NUM_COLS); write_color(COL_FLAME0 + NUM_COLS + 1); write_color(COL_FLAME0 + NUM_COLS + 2);
+        write_colors(COL_FLAME0); write_colors(COL_FLAME0 + 1); write_colors(COL_FLAME0 + 2);
     }
 }
 
@@ -282,6 +368,7 @@ void gfx_swap(void)
     static ULONG started;               /* when this frame's work began */
     wait_blit();
     while (swap_pending & 1) ;          /* the frame before is still waiting its turn */
+    frontlight = backlight;
     frontbuf = backbuf;
     if (++cur == SCREENS) cur = 0;
     backbuf = screens[cur];
@@ -295,14 +382,17 @@ void gfx_swap(void)
 
 void gfx_fade(WORD level)
 {
-    fade_level = level;
+    set_fade(level);
     write_palette();
     write_gradient();
 }
 
-void gfx_gradient(BOOL on)
+void gfx_menu_mode(BOOL on)
 {
     copper[cop_skip] = on ? COP_NOP : COPJMP2;
+    copper[cop_con0] = on ? CON0_MENU : CON0_ROOM;
+    lights_on = !on;
+    mix_palette();                   /* the next gfx_fade() writes them */
 }
 
 void gfx_set_biome(WORD b)
@@ -311,6 +401,7 @@ void gfx_set_biome(WORD b)
     flow = 0;                        /* keep the interrupt away while they change */
     for (i = 0; i < ENV_COLS; i++) cur_pal[ENV_START + i] = biome_pal[b][i];
     flow = biome_flow[b];
+    mix_palette();
     write_palette();
 }
 
@@ -546,6 +637,179 @@ void bobs_draw(Bob **v, WORD n)
         blt->size = rows;
     }
     r->size = 0;
+}
+
+/* ------------------------------------------------------------ torchlight
+ * The light plane is not part of the screens, so drawing doesn't get any slower: whatever
+ * moves through the light is lit or dark by itself. The even bitplanes share a modulo, so
+ * its lines are as far apart as those of a screen, and seven pictures fit side by side.
+ * Six are used: one per screen, for each of the two states the torches flicker between.
+ * Only the hero's light and a few small ones move, with one-plane blits. */
+static UBYTE *room_light[2];                  /* the torches alone, set = dark, ROWB per line */
+static UWORD *mlight_mask[MOVING_LIGHTS];     /* 16 of each, already shifted, set = lit */
+static Light light_was[SCREENS * 2][MAX_LIGHTS];             /* what is in each picture ... */
+static WORD lights_were[SCREENS * 2];                        /* ... and how many */
+#define SLOT(n) (lightbuf + (n) * ROWB)
+
+#define LMASK_WORDS 7
+#define LMASK_R 54
+static UWORD light_mask[2][2][LMASK_R * 2 * LMASK_WORDS];    /* kind, size */
+static const UBYTE light_r[2][2] = { { 54, 49 }, { 31, 27 } };
+
+/* a disc of light around column mx, solid up to 0.4 r and thinning out from there */
+static void make_light(UWORD *m, WORD words, WORD r, WORD mx, WORD mid, WORD rows)
+{
+    static const UBYTE bayer[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    LONG r2 = r * r, lim[4];
+    WORD x, y, i;
+    for (y = 0; y < rows; y++, m += words) {
+        LONG dy2 = (LONG)(y - mid) * (y - mid);
+        for (i = 0; i < 4; i++) lim[i] = r2 - dy2 - ((bayer[y & 3][i] * r2 * 7) >> 7);
+        for (x = mx - r; x < mx + r; x++)
+            if ((LONG)(x - mx) * (x - mx) < lim[x & 3]) m[x >> 4] |= 0x8000 >> (x & 15);
+    }
+}
+
+static void init_lights(UBYTE *p)
+{
+    static UWORD m[108 * 7];
+    UWORD *d;
+    WORD s, y, i, k;
+    lightbuf = frontlight = backlight = p;
+    p += (LONG)LIGHT_LINES * LINEB;
+    room_light[0] = p; p += PLAY_H * ROWB;
+    room_light[1] = p; p += PLAY_H * ROWB;
+    d = (UWORD *)p;
+    for (i = 0; i < 4; i++)
+        make_light(light_mask[i >> 1][i & 1], LMASK_WORDS, light_r[i >> 1][i & 1], 56, LMASK_R, LMASK_R * 2);
+    for (k = 0; k < MOVING_LIGHTS; k++) {
+        WORD w = mlight[k].w - 1, h = mlight[k].h;
+        for (i = 0; i < 108 * 7; i++) m[i] = 0;
+        make_light(m, w, mlight[k].r, w * 8, h / 2, h);
+        mlight_mask[k] = d;
+        for (s = 0; s < 16; s++)
+            for (y = 0; y < h; y++) {
+                const UWORD *q = m + y * w;
+                UWORD last = 0;
+                for (i = 0; i <= w; i++) {
+                    UWORD v = i < w ? q[i] : 0;
+                    *d++ = (UWORD)((((ULONG)last << 16) | v) >> s);
+                    last = v;
+                }
+            }
+    }
+}
+
+void gfx_lights_clear(void)
+{
+    ULONG *p = (ULONG *)room_light[0];
+    WORD i;
+    wait_blit();
+    for (i = 0; i < 2 * PLAY_H * ROWB / 4; i++) *p++ = 0xffffffff;
+}
+
+void gfx_lights_add(WORD x, WORD y, WORD kind)
+{
+    static UWORD count;
+    WORD phase, row, i, bx = (x >> 3) - LMASK_WORDS, i0 = 0, i1 = LMASK_WORDS;
+    count++;                         /* neighbours don't flicker in step */
+    while (bx + i0 * 2 < 0) i0++;
+    while (bx + i1 * 2 > ROWB) i1--;
+    y -= LMASK_R;
+    for (phase = 0; phase < 2; phase++) {
+        const UWORD *m = light_mask[kind][(count + phase) & 1];
+        for (row = y; row < y + LMASK_R * 2; row++, m += LMASK_WORDS)
+            if (row >= 0 && row < PLAY_H) {
+                UBYTE *d = room_light[phase] + row * ROWB + bx;
+                for (i = i0; i < i1; i++) *(UWORD *)(d + i * 2) &= ~m[i];   /* odd addresses are fine on a 68020 */
+            }
+    }
+}
+
+/* put back part of the room's own light */
+static void light_restore(WORD slot, WORD w0, WORD w1, WORD y0, WORD y1)
+{
+    if (w0 < 0) w0 = 0;
+    if (w1 > ROWB / 2) w1 = ROWB / 2;
+    if (y0 < 0) y0 = 0;
+    if (y1 > PLAY_H) y1 = PLAY_H;
+    if (w0 >= w1 || y0 >= y1) return;
+    wait_blit();
+    REG16(BLTCON0) = 0x09f0;
+    REG16(BLTCON1) = 0;
+    REG16(BLTAFWM) = 0xffff;
+    REG16(BLTALWM) = 0xffff;
+    REG16(BLTAMOD) = ROWB - (w1 - w0) * 2;
+    REG16(BLTDMOD) = LINEB - (w1 - w0) * 2;
+    REG32(BLTAPT) = (ULONG)(room_light[slot & 1] + y0 * ROWB + w0 * 2);
+    REG32(BLTDPT) = (ULONG)(SLOT(slot) + (LONG)y0 * LINEB + w0 * 2);
+    REG16(BLTSIZE) = ((y1 - y0) << 6) | (w1 - w0);
+}
+
+void gfx_lights_done(void)
+{
+    WORD i, y;
+    for (i = 0; i < SCREENS * 2; i++) {
+        light_restore(i, 0, ROWB / 2, 0, PLAY_H);
+        lights_were[i] = 0;
+        /* seen below the room for a moment when the screen shakes */
+        for (y = 0; y < SHAKE_MAX * ROWB / 4; y++)
+            ((ULONG *)(SLOT(i) + (LONG)(PLAY_H + y / (ROWB / 4)) * LINEB))[y % (ROWB / 4)] = 0xffffffff;
+    }
+}
+
+/* the hero's light replaces what was in its window, the others are added to the picture */
+static void light_blit(const Light *l, WORD slot)
+{
+    WORD k = l->kind, w = mlight[k].w, h = mlight[k].h, x = l->x - (w - 1) * 8;
+    WORD w0 = x >> 4, w1 = w0 + w, y0 = l->y - h / 2, y1 = y0 + h;
+    const UWORD *m = mlight_mask[k] + (LONG)(x & 15) * (w * h);
+    ULONG d;
+    if (w0 < 0) { m -= w0; w0 = 0; }
+    if (w1 > ROWB / 2) w1 = ROWB / 2;
+    if (y0 < 0) { m -= y0 * w; y0 = 0; }
+    if (y1 > PLAY_H) y1 = PLAY_H;
+    if (w0 >= w1 || y0 >= y1) return;
+    d = (ULONG)(SLOT(slot) + (LONG)y0 * LINEB + w0 * 2);
+    wait_blit();
+    REG16(BLTCON1) = 0;
+    REG16(BLTAFWM) = 0xffff;
+    REG16(BLTALWM) = 0xffff;
+    REG16(BLTAMOD) = (w - (w1 - w0)) * 2;
+    if (k == LIGHT_HERO) {
+        REG16(BLTCON0) = 0x0d0c;              /* A,B,D : D = B & ~A */
+        REG16(BLTBMOD) = ROWB - (w1 - w0) * 2;
+        REG32(BLTBPT) = (ULONG)(room_light[slot & 1] + y0 * ROWB + w0 * 2);
+    } else {
+        REG16(BLTCON0) = 0x0b0a;              /* A,C,D : D = C & ~A */
+        REG16(BLTCMOD) = LINEB - (w1 - w0) * 2;
+        REG32(BLTCPT) = d;
+    }
+    REG16(BLTDMOD) = LINEB - (w1 - w0) * 2;
+    REG32(BLTAPT) = (ULONG)m;
+    REG32(BLTDPT) = d;
+    REG16(BLTSIZE) = ((y1 - y0) << 6) | (w1 - w0);
+}
+
+void gfx_light(const Light *l, WORD n)
+{
+    /* the torches change state at uneven intervals, about 6 times a second */
+    WORD phase = (0x9d2b64a7UL >> ((frame_count >> 2) & 31)) & 1, slot = cur * 2 + phase, i;
+    WORD were = lights_were[slot];
+    Light *old = light_was[slot];
+    backlight = SLOT(slot);
+    if (were != 1 || n != 1 || old->x != l->x || old->y != l->y) {
+        for (i = 0; i < were; i++) {
+            WORD r = mlight[old[i].kind].r;
+            if (i == 0) {     /* drawing the hero's light wipes the old one, unless they have gone far */
+                WORD w0 = (l->x - 56) >> 4, dy = old->y - l->y;
+                if (old->x - r >= w0 * 16 && old->x + r <= (w0 + 8) * 16 && dy >= r - 54 && dy <= 54 - r) continue;
+            }
+            light_restore(slot, (old[i].x - r) >> 4, ((old[i].x + r) >> 4) + 1, old[i].y - r, old[i].y + r);
+        }
+        for (i = 0; i < n; i++) { light_blit(&l[i], slot); old[i] = l[i]; }
+        lights_were[slot] = n;
+    }
 }
 
 /* ------------------------------------------------------------ area blits */

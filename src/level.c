@@ -97,6 +97,7 @@ static void paint_cell(Room *r, WORD tx, WORD ty)
     WORD x = tx * 16, y = ty * 16, i;
     UBYTE sh = r->shade[ty][tx];
     gfx_tile(bgbuf, x, y, art(r->floor[ty][tx]));
+    if (r->splat[ty][tx]) gfx_stamp(bgbuf, x, y, T_SPLAT - 1 + r->splat[ty][tx], VAR_NORMAL);
     if (sh & 3) gfx_shadow(bgbuf, x, y, shade_mask[sh & 3]);
     if (r->obj[ty][tx]) {
         gfx_shadow(bgbuf, x, y, SH_DROP);
@@ -126,6 +127,25 @@ void room_set_tile(WORD tx, WORD ty, UBYTE t)
     rooms[cur_room].floor[ty][tx] = t;
     solid_update(tx, ty);
     redraw_cell(tx, ty);
+}
+
+BOOL tile_breaks(UBYTE t) { return t == TL_BARREL || t == TL_TABLE || t == TL_STOOL; }
+
+/* leave a mark on the floor; it stays there as long as the floor does */
+void room_splat(WORD px, WORD py, UBYTE kind, BOOL big)
+{
+    Room *r = &rooms[cur_room];
+    WORD tx = px >> 4, ty = py >> 4, i;
+    UBYTE *s;
+    if (tx < 1 || ty < 2 || tx >= ROOM_W - 1 || ty >= ROOM_H - 1) return;
+    if (r->obj[ty][tx] || solid_tab[r->floor[ty][tx]]) return;
+    s = &r->splat[ty][tx];
+    if (*s && (!big || ((*s - 1) & 2))) return;          /* only a big one covers a small one */
+    *s = (UBYTE)(1 + kind * 4 + (big ? 2 : 0) + RND(2));
+    for (i = 0; i < r->nitems; i++)                      /* items reach into the cell above */
+        if (r->items[i].tx == tx && (r->items[i].ty == ty || r->items[i].ty == ty + 1)) { redraw_cell(tx, ty); return; }
+    paint_cell(r, tx, ty);
+    gfx_copy_cell(tx * 16, ty * 16);
 }
 
 void room_set_obj(WORD tx, WORD ty, UBYTE t)
@@ -676,6 +696,20 @@ void room_lock(BOOL lock)
     if (r->doors & DOOR_E) { room_set_tile(19, 6, lock ? TL_DOOR : TL_FLOOR); room_set_tile(19, 7, lock ? TL_DOOR : TL_FLOOR); }
 }
 
+/* torches light the wall and the floor below them; so does whatever glows in this theme */
+static void light_room(const Room *r)
+{
+    WORD x, y, b = BIOME_OF(hero.depth);
+    BOOL glow = biome_flow[b] && b != BIOME_FLOODED;
+    gfx_lights_clear();
+    for (y = 0; y < ROOM_H; y++)
+        for (x = 0; x < ROOM_W; x++) {
+            if (r->floor[y][x] == T_TORCH) gfx_lights_add(x * 16 + 8, y * 16 + 18, LIGHT_TORCH);
+            else if (glow && r->floor[y][x] == SC_BIG) gfx_lights_add(x * 16 + 16, y * 16 + 16, LIGHT_GLOW);
+        }
+    gfx_lights_done();
+}
+
 void room_draw(void)
 {
     Room *r = &rooms[cur_room];
@@ -684,6 +718,7 @@ void room_draw(void)
         for (x = 0; x < ROOM_W; x++) { paint_cell(r, x, y); solid_update(x, y); }
     gfx_show_bg(0, PLAY_H);
     gfx_reset_dirty();
+    light_room(r);
 }
 
 /* tiny map in the HUD: 6x4 px per room */

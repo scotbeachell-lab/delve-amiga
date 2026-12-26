@@ -48,6 +48,7 @@
 #define AUDPER   0x006
 #define AUDVOL   0x008
 #define BPL1PTH  0x0e0
+#define BPL8PTH  0x0fc
 #define BPLCON0  0x100
 #define BPLCON1  0x102
 #define BPLCON2  0x104

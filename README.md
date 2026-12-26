@@ -41,6 +41,7 @@ otherwise the game boots on FS-UAE's built-in AROS ROM.
   status line compares it with yours (damage, speed, ranged or long reach; green = more
   damage over time, orange = less). Swapping leaves your old weapon in its place. While
   monsters are about, the button still drinks a potion. Treasure rooms hold a great chest.
+  Barrels, stools and tables can be smashed, and sometimes hide a little gold.
 - **Companions (up to 3)**: rescue them from captive rooms or hire them at camp.
   - **Bruni**, dwarf warrior: tough melee tank
   - **Lyra**, archer: arrows from range, keeps her distance
@@ -61,13 +62,19 @@ otherwise the game boots on FS-UAE's built-in AROS ROM.
 - Bare-metal after a clean OS takeover (returns to AmigaDOS on quit).
 - High scores go to `delve.scores` next to the executable. The game hands the machine back to
   AmigaDOS for a moment after a run to write and flush the file, then takes over again.
-- AGA: 320×256 PAL, 7 bitplanes (64 colours, each also in shadow) interleaved, 4× fetch mode (FMODE=3,
+- AGA: 320×256 PAL, 8 bitplanes in rooms and 7 in menus (64 colours, each also in shadow
+  and in the dark), 4× fetch mode (FMODE=3,
   DDFSTOP=$B8), 24-bit palette written by the copper.
 - Rooms are autotiled in Tiny Dungeon's 3/4 style: stone-capped rock masses, brick
   faces with torches, banners and statue niches, arched doors, furniture.
 - Lighting through the palette: colours 64-127 are a darker copy of 0-63, so
   setting the top bitplane shades any pixel. Wall shadows are baked into rooms, and every
   character casts a real-time drop shadow with one cheap single-plane blit.
+- Torchlight: an eighth bitplane marks what no light reaches, and colours 128-255 are a
+  dim, bluish copy of the rest. The plane has a buffer of its own, so sprites cost no more
+  to draw and are lit or dark by themselves as they move. Wall torches, glowing lava, slime
+  and runes are worked out when you enter a room, in two versions that flicker; the light
+  around the hero takes one single-plane blit per frame, and none while standing still.
 - Twelve themes, from sandstone halls to a golden temple, change every 2 floors by
   re-tinting only the wall/floor palette entries. They repeat from floor 25.
 - 21 room layouts (pillar halls, inner chambers, zigzags, graveyards, banquets...). Each
@@ -80,10 +87,14 @@ otherwise the game boots on FS-UAE's built-in AROS ROM.
 - Torch flames flicker by palette cycling; the HUD and menu panels use a per-scanline
   copper gradient; the playfield shakes on big hits (bitplane-pointer offset, with a
   copper reload so the HUD stays still).
+- Fights leave their mark: splats, scorches and splinters stay on the floor until you go
+  down a level, and bits fly and bounce when something is hit, killed or smashed. Orbs, frost
+  bolts and fireballs light up the dark around them, with a flash where they hit. Crowded
+  rooms get fewer bits and lights.
 - Effects: hit sparks, death smoke, floating damage numbers, treasure twinkles, walk
   bounce, attack lunge, visible held weapons, white hit flashes, red champions.
 - Blitter cookie-cut sprites with dirty-rectangle restore, cropped to the rows that have
-  pixels; blitter rect fills for the HUD. 50 FPS in normal play, about 45-48 with 10
+  pixels; blitter rect fills for the HUD. 50 FPS in normal play, about 39-44 with 10
   monsters and a full party in one room (FS-UAE's A1200, chip RAM only).
 - Three screen buffers: a frame that takes slightly too long doesn't lose a whole refresh.
 - Without fast RAM the code runs from the same memory as the display and the blitter, so
@@ -101,7 +112,7 @@ otherwise the game boots on FS-UAE's built-in AROS ROM.
   ghosts (waver), slimes (squish) and spiders (skitter). Monsters rise out of the
   floor when they spawn and flatten before dissolving into smoke when killed. Melee
   swings sweep a 3-step arc using 8-direction weapon rotations, and magic projectiles
-  pulse. 650 tiles in total, 120 of them scenery.
+  pulse. 680 tiles in total, 120 of them scenery.
 
 ## Build
 
@@ -117,4 +128,4 @@ make autoplay   # test build: a bot plays the game, with an FPS counter
 flash variants, font, samples). Balance tables are in `src/data.c`.
 
 To run on a real A1200 or another emulator, copy `hd/delve` over and run it from the
-Shell. It needs Kickstart 3.0+ and an AGA chipset, and uses about 1 MB of chip RAM.
+Shell. It needs Kickstart 3.0+ and an AGA chipset, and uses about 1.2 MB of chip RAM.

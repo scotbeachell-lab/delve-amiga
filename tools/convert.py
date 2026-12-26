@@ -404,6 +404,52 @@ NFLASH = len(tiles)
 extra['SCENE'] = NFLASH
 for p in scenery.build(tiles, sprite_idx, env_idx, SCENE_IDX, FLAME, RED_RAMP[1]): add(p)
 
+# what fights leave behind, in the order of the SPLAT_ kinds in src/game.h:
+# (body, highlight, rim) of each, then 2 small and 2 big marks for the floor
+import random
+from collections import Counter
+WOOD = [c for c, _ in Counter(c for row in tiles[82] for c in row if c is not None).most_common(4)]
+WOOD.sort(key=lambda c: lum(pal[c]))
+SPLATS = [(U('darkred'), U('red'), U('darkred')), (U('darkgreen'), U('green'), U('darkgreen')),
+          (U('grey'), U('white'), U('blue')), (U('black'), U('orange'), U('smoke2')), (WOOD[1], WOOD[-1], WOOD[0])]
+def splat(kind, big, seed):
+    body, light, rim = SPLATS[kind]
+    rnd, p = random.Random(kind * 100 + big * 10 + seed), blank()
+    cx, cy = 7.5 + rnd.uniform(-1.5, 1.5), 8 + rnd.uniform(-1.5, 1.5)
+    if kind == 4:                                       # splinters lie about in all directions
+        for _ in range(9 if big else 4):
+            x, y = rnd.randint(2, 12), rnd.randint(3, 12)
+            dx, dy = rnd.choice(((1, 0), (1, 1), (1, -1), (0, 1)))
+            for i in range(rnd.randint(2, 4)):
+                if 0 <= x + dx * i < TS and 0 <= y + dy * i < TS: p[y + dy * i][x + dx * i] = light if i == 0 else body
+                if 0 <= x + dx * i < TS and 0 <= y + dy * i + 1 < TS and p[y + dy * i + 1][x + dx * i] is None: p[y + dy * i + 1][x + dx * i] = rim
+        return p
+    lobes = [(cx, cy, 3.6 if big else 1.6)]
+    for _ in range(7 if big else 4):                    # drops around it, smaller further out
+        a, d = rnd.uniform(0, 2 * math.pi), rnd.uniform(3, 6.5) if big else rnd.uniform(2, 5)
+        lobes.append((cx + math.cos(a) * d, cy + math.sin(a) * d * 0.75, max(0.6, (2.6 if big else 1.5) - d * 0.28)))
+    for y in range(TS):
+        for x in range(TS):
+            e = min(math.hypot(x - lx, (y - ly) * 1.25) - r for lx, ly, r in lobes)
+            if e <= 0: p[y][x] = rim if e > -0.7 else body
+    for _ in range(5 if big else 2):                    # wet or glowing specks
+        x, y = int(cx + rnd.uniform(-3, 2)), int(cy + rnd.uniform(-2.5, 1.5))
+        if 0 <= x < TS and 0 <= y < TS and p[y][x] is not None: p[y][x] = light
+    return p
+extra['SPLAT'] = len(tiles)
+for k in range(len(SPLATS)):
+    for big in range(2):
+        for seed in range(2): add(splat(k, big, seed))
+# bits that fly about, two shapes for each kind
+extra['BIT'] = len(tiles)
+for body, light, rim in SPLATS:
+    for shape in ((".LB.", "LBBR", ".RR."), ("LB", "BR")):
+        p = blank()
+        for y, row in enumerate(shape):
+            for x, ch in enumerate(row):
+                if ch != '.': p[7 + y][6 + x] = {'L': light, 'B': body, 'R': rim}[ch]
+        add(p)
+
 NT = len(tiles)
 assert NT <= 1024, NT
 

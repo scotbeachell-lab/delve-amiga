@@ -156,7 +156,7 @@ static void text_center(WORD y, const char *s, UWORD col)
 static void draw_frame(void)
 {
     WORD x, y;
-    gfx_gradient(1);
+    gfx_menu_mode(1);
     for (y = 0; y < 16; y++)
         for (x = 0; x < 20; x++) {
             UBYTE t = ((x * 7 + y * 3) % 11) == 0 ? TL_FLOOR2 : TL_FLOOR;

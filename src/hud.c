@@ -29,7 +29,7 @@ static WORD c_ally[MAX_ALLIES][4];
 
 void hud_full(void)
 {
-    gfx_gradient(0);
+    gfx_menu_mode(0);
     gfx_rect_all(0, HY, SCR_W, SCR_H - HY, COL_HUDBG);
     gfx_rect_all(0, HY, SCR_W, 1, COL_HUDLINE);
     dirty = 1;
