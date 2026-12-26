@@ -502,29 +502,103 @@ static void pickup(void)
         message(buf, 90);
         sound_play(SFX_CHEST, 5);
         break;
-    case IK_WEAPON:
-        if (weapon_power(it.val, it.plus) > weapon_power(hero.weapon, hero.wplus)) {
-            hero.weapon = it.val; hero.wplus = it.plus;
-            str_cpy(buf, "EQUIPPED ");
-            str_cat(buf, weapons[it.val].name);
-            if (it.plus) { str_cat(buf, " +"); fmt_int(buf + str_len(buf), it.plus); }
-            message(buf, 100);
-            sound_play(SFX_SWING, 5);
-        } else {
-            WORD v = 3 + it.val * 3 + it.plus * 5;
-            hero.gold += v;
-            str_cpy(buf, "SOLD ");
-            str_cat(buf, weapons[it.val].name);
-            str_cat(buf, " FOR ");
-            fmt_int(buf + str_len(buf), v);
-            str_cat(buf, "G");
-            message(buf, 80);
-            sound_play(SFX_COIN, 5);
-        }
-        break;
+    case IK_WEAPON:                  /* the player decides: weapon_choice() */
+        return;
     }
     item_remove(idx);
     hud_dirty();
+}
+
+static void weapon_name(char *buf, WORD w, WORD plus)
+{
+    str_cpy(buf, weapons[w].name);
+    if (plus) { str_cat(buf, " +"); fmt_int(buf + str_len(buf), plus); }
+}
+
+static void put_diff(char *buf, const char *label, WORD d)
+{
+    str_cat(buf, label);
+    if (d >= 0) str_cat(buf, "+");
+    fmt_int(buf + str_len(buf), d);
+}
+
+/* Standing on a weapon in a room without monsters: tap the second button to swap, hold it
+ * to sell. Returns 1 while the button belongs to the weapon and not to the potions. */
+#define SELL_HOLD 25
+#define PROMPT_TIME 100
+static BOOL weapon_choice(UWORD in, UWORD pressed)
+{
+    static WORD hold, timer, quiet, shown_idx = -1, shown_page;
+    static UBYTE shown_val, shown_plus;
+    Actor *p = &actors[0];
+    WORD idx = item_at(CX(p) >> 4, CY(p) >> 4), page, price;
+    Item *it = &rooms[cur_room].items[idx < 0 ? 0 : idx];
+    char buf[60];
+
+    if (idx < 0 || it->kind != IK_WEAPON || monsters_alive()) {
+        if (shown_idx >= 0) hud_prompt("", COL_WHITE);
+        shown_idx = -1; hold = 0; quiet = 0;
+        return 0;
+    }
+    price = 3 + it->val * 3 + it->plus * 5;
+
+    if (in & IN_FIRE2) {
+        if (hold || (pressed & IN_FIRE2)) hold++;      /* must be pressed on the weapon */
+        if (hold >= SELL_HOLD) {
+            hold = 0;
+            hero.gold += price;
+            str_cpy(buf, "SOLD ");
+            str_cat(buf, weapons[it->val].name);
+            str_cat(buf, " FOR ");
+            fmt_int(buf + str_len(buf), price);
+            str_cat(buf, "G");
+            item_remove(idx);
+            hud_prompt("", COL_WHITE);
+            shown_idx = -1;
+            message(buf, 80);
+            sound_play(SFX_COIN, 5);
+            return 1;
+        }
+    } else if (hold) {
+        UBYTE w = (UBYTE)hero.weapon, plus = (UBYTE)hero.wplus;
+        hold = 0;
+        hero.weapon = it->val; hero.wplus = it->plus;
+        item_replace(idx, w, plus);                    /* the old one takes its place */
+        str_cpy(buf, "EQUIPPED ");
+        weapon_name(buf + 9, hero.weapon, hero.wplus);
+        hud_prompt("", COL_WHITE);
+        shown_idx = -1;
+        message(buf, 70);
+        quiet = 70;                                    /* let that be read first */
+        sound_play(SFX_SWING, 5);
+        return 1;
+    }
+
+    if (quiet && !hold) { quiet--; return 1; }
+    quiet = 0;
+
+    /* the status line alternates between the comparison and the buttons */
+    if (shown_idx != idx || shown_val != it->val || shown_plus != it->plus) { timer = 0; shown_page = -1; }
+    else if (++timer >= PROMPT_TIME * 2) timer = 0;
+    page = hold || timer >= PROMPT_TIME;
+    if (page != shown_page) {
+        const WeaponDef *n = &weapons[it->val], *o = &weapons[hero.weapon];
+        WORD now = weapon_power(hero.weapon, hero.wplus), then = weapon_power(it->val, it->plus);
+        if (page) {
+            str_cpy(buf, "Q/FIRE 2: SWAP   HOLD: SELL FOR ");
+            fmt_int(buf + str_len(buf), price);
+            str_cat(buf, "G");
+        } else {
+            weapon_name(buf, it->val, it->plus);
+            put_diff(buf, " DMG", n->dmg + it->plus - o->dmg - hero.wplus);
+            put_diff(buf, " SPD", o->cd - n->cd);
+            if (n->proj) str_cat(buf, " RANGED");
+            else if (n->reach > 20) str_cat(buf, " LONG");
+        }
+        hud_prompt(buf, then > now ? COL_GREEN : then < now ? COL_ORANGE : COL_WHITE);
+        shown_idx = idx; shown_val = it->val; shown_plus = it->plus; shown_page = page;
+    }
+    return 1;
 }
 
 static void player_update(UWORD in, UWORD pressed)
@@ -565,7 +639,7 @@ static void player_update(UWORD in, UWORD pressed)
         }
         swing_timer = 9;
     }
-    if ((pressed & IN_FIRE2) && hero.potions > 0 && p->hp < p->maxhp) {
+    if (!weapon_choice(in, pressed) && (pressed & IN_FIRE2) && hero.potions > 0 && p->hp < p->maxhp) {
         hero.potions--;
         p->hp = MIN(p->maxhp, p->hp + MAX(8, p->maxhp / 2));
         sound_play(SFX_POTION, 6);
@@ -701,8 +775,7 @@ static void monster_update(Actor *m)
         if (m->aitimer > 0) {                /* dashing */
             m->aitimer--;
             move_actor(m, m->wx, m->wy);
-        } else if (--m->stuck < -60 + RND(30)) {
-            m->stuck = 0;
+        } else if (--m->aitimer < -60 + RND(30)) {      /* below 0: creeping, until the next dash */
             m->aitimer = 22;
             if (dist) { m->wx = (WORD)((LONG)dx * 40 / dist); m->wy = (WORD)((LONG)dy * 40 / dist); }
         } else move_towards(m, CX(e), CY(e), speed / 3);

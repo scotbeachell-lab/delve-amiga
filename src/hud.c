@@ -6,7 +6,8 @@
 
 #define HY 224
 static UBYTE dirty = 1;
-static char msg[44];
+static char msg[44], prompt[44];
+static UWORD prompt_col;
 static WORD msg_timer;
 static UBYTE msg_dirty;
 
@@ -43,10 +44,11 @@ void hud_update(void)
     WORD i;
     Actor *p = &actors[0];
     if (msg_dirty) {
-        WORD len = str_len(msg), x = ((40 - len) / 2) * 8;
+        const char *s = msg[0] ? msg : prompt;           /* messages go first */
+        WORD len = str_len(s), x = ((40 - len) / 2) * 8;
         msg_dirty = 0;
         gfx_rect_all(0, 247, SCR_W, 8, COL_HUDBG);
-        if (len) gfx_text_all(x < 0 ? 0 : x, 247, msg, COL_YELLOW, -1);
+        if (len) gfx_text_all(x < 0 ? 0 : x, 247, s, s == msg ? COL_YELLOW : prompt_col, -1);
     }
     if (dirty) {                     /* forced full refresh */
         dirty = 0;
@@ -73,8 +75,8 @@ void hud_update(void)
     if (c_xp != (WORD)hero.xp || c_lv != hero.level) {
         c_xp = hero.xp; c_lv = hero.level;
         bar(24, 242, 64, 2, hero.xp, hero.xpnext, COL_BLUE, COL_HUDLINE);
-        gfx_rect_all(96, 227, 32, 8, COL_HUDBG);
-        str_cpy(buf, hero.level < 100 ? "LV" : "L"); fmt_int(buf + str_len(buf), hero.level);
+        gfx_rect_all(96, 227, 32, 8, COL_HUDBG);       /* 3 characters and a gap */
+        str_cpy(buf, hero.level < 100 ? "L" : ""); fmt_int(buf + str_len(buf), hero.level);
         gfx_text_all(96, 227, buf, COL_GREEN, -1);
     }
     if (c_depth != hero.depth) {
@@ -122,6 +124,16 @@ void message(const char *s, WORD frames)
     for (i = 0; i < 40 && s[i]; i++) msg[i] = s[i];
     msg[i] = 0;
     msg_timer = frames;
+    msg_dirty = 1;
+}
+
+void hud_prompt(const char *s, UWORD col)
+{
+    WORD i;
+    for (i = 0; i < 40 && s[i]; i++) prompt[i] = s[i];
+    prompt[i] = 0;
+    prompt_col = col;
+    if (i) { msg[0] = 0; msg_timer = 0; }        /* a new prompt replaces an old message */
     msg_dirty = 1;
 }
 

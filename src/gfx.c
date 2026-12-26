@@ -35,6 +35,7 @@ static volatile WORD shake_t, shake_amp;
 #endif
 
 static ULONG cur_pal[NUM_COLS];
+static volatile UBYTE flow;             /* cycle the scenery colours of this theme  */
 static WORD fade_level = 16;
 
 /* ------------------------------------------------------------------ copper */
@@ -230,7 +231,7 @@ void gfx_start_display(void)
 /* called from VBL interrupt */
 void gfx_vbl(void)
 {
-    static UWORD flame_t;
+    static UWORD flame_t, flow_t;
     WORD dy = 0;
     if (shake_t > 0) {
         shake_t--;
@@ -241,6 +242,16 @@ void gfx_vbl(void)
     if (swap_pending) {
         show_buffer(frontbuf, dy);
         swap_pending = 0;
+    }
+    /* water, slime, lava and runes: move three colours along */
+    if (flow && ++flow_t >= 12) {
+        ULONG t = cur_pal[COL_SCENE0 + 1];
+        WORD i;
+        flow_t = 0;
+        cur_pal[COL_SCENE0 + 1] = cur_pal[COL_SCENE0 + 2];
+        cur_pal[COL_SCENE0 + 2] = cur_pal[COL_SCENE0 + 3];
+        cur_pal[COL_SCENE0 + 3] = t;
+        for (i = 1; i < 4; i++) { write_color(COL_SCENE0 + i); write_color(COL_SCENE0 + i + NUM_COLS); }
     }
     /* torch flicker: rotate the three flame colours */
     if (++flame_t >= 5) {
@@ -297,7 +308,9 @@ void gfx_gradient(BOOL on)
 void gfx_set_biome(WORD b)
 {
     WORD i;
+    flow = 0;                        /* keep the interrupt away while they change */
     for (i = 0; i < ENV_COLS; i++) cur_pal[ENV_START + i] = biome_pal[b][i];
+    flow = biome_flow[b];
     write_palette();
 }
 

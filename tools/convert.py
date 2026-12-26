@@ -8,6 +8,7 @@ Palette (256 entries, AGA 24-bit):
                  their own indices so each biome can re-tint them via the palette
                - flash colours (white hit flash, red tint ramp)
                - 3 flame colours that are cycled at runtime (torch flicker)
+               - 4 scenery colours, different in every theme (tools/scenery.py)
     64..127 shadow bank = darkened copies of 0..63, computed at runtime.
              Setting bitplane 7 on any pixel shades it: used for baked wall shadows
              and real-time drop shadows under every character.
@@ -21,6 +22,9 @@ import sys, os, colorsys
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(ROOT, 'tools'))      # python3 -I leaves this out
+import scenery
 A = lambda *p: os.path.join(ROOT, 'assets', *p)
 G = lambda *p: os.path.join(ROOT, 'gen', *p)
 os.makedirs(G(), exist_ok=True)      # gen/ is not in git
@@ -62,8 +66,8 @@ UI = {
     'hudline': (110, 100, 140), 'purple': (170, 90, 230), 'orange': (255, 140, 40),
     'black': (0, 0, 0), 'smoke': (150, 146, 160), 'smoke2': (96, 92, 108),
 }
-ui_index = {k: alloc(c) for k, c in UI.items()}
-FLASH_W = alloc((255, 255, 255))
+ui_index = {k: sprite_idx.get(c) or alloc(c) for k, c in UI.items()}
+FLASH_W = ui_index['white']
 FLASH_W2 = alloc((210, 214, 235))
 RED_RAMP = [alloc(c) for c in ((90, 10, 16), (160, 24, 30), (225, 60, 50), (255, 140, 120))]
 FLAME = [alloc(c) for c in ((255, 236, 120), (255, 150, 40), (220, 64, 24))]
@@ -73,6 +77,8 @@ for t in sorted(STRUCT):
         for c in row:
             if c is not None and c not in env_idx:
                 env_idx[c] = alloc(c)
+SCENE_AT = len(pal)                         # the theme's four scenery colours, set with the tint
+SCENE_IDX = [alloc(c) for c in scenery.SCENE[0][0]]
 ENV_END = len(pal)
 assert len(pal) <= NUM_COLS, len(pal)
 while len(pal) < NUM_COLS: pal.append((0, 0, 0))
@@ -113,15 +119,22 @@ BIOMES = [
     ('SANDSTONE HALLS', {}, {}, {}),
     ('GREY CRYPTS',  dict(h=0.62, s_mul=0.18, v_mul=0.62), dict(h=0.65, s_mul=0.35, v_mul=0.55), dict(v_mul=0.92)),
     ('MOSSY CAVERNS', dict(h=0.24, s_mul=0.55, v_mul=0.62), dict(h=0.20, s_mul=0.7, v_mul=0.62), dict(h=0.30, s_mul=0.8, v_mul=0.85)),
+    ('FLOODED VAULTS', dict(h=0.50, s_mul=0.75, v_mul=0.55), dict(h=0.54, s_mul=0.9, v_mul=0.6), dict(h=0.47, s_mul=0.8, v_mul=0.8)),
+    ('AMBER MINES', dict(h=0.075, s_mul=1.15, v_mul=0.58), dict(h=0.07, s_mul=1.0, v_mul=0.55), dict(h=0.09, s_mul=1.5, v_mul=0.72)),
     ('FROZEN DEPTHS', dict(h=0.56, s_mul=0.38, v_mul=1.0, blend=((230, 240, 255), 0.2)),
                       dict(h=0.62, s_mul=0.9, v_mul=0.75), dict(h=0.58, s_mul=1.2, v_mul=1.08)),
+    ('TOXIC SEWERS', dict(h=0.19, s_mul=0.95, v_mul=0.66), dict(h=0.33, s_mul=0.8, v_mul=0.42), dict(h=0.40, s_mul=0.6, v_mul=0.62)),
+    ('CRIMSON CATACOMBS', dict(h=0.97, s_mul=0.5, v_mul=0.62), dict(h=0.95, s_mul=0.9, v_mul=0.5), dict(h=0.64, s_mul=0.4, v_mul=0.6)),
     ('INFERNAL FORGE', dict(h=0.015, s_mul=0.85, v_mul=0.52), dict(h=0.0, s_mul=1.1, v_mul=0.42),
                        dict(h=0.03, s_mul=0.6, v_mul=0.62)),
+    ('BONE OSSUARY', dict(h=0.12, s_mul=0.35, v_mul=0.92), dict(h=0.08, s_mul=0.5, v_mul=0.6), dict(h=0.11, s_mul=0.6, v_mul=1.05)),
     ('VOID SANCTUM', dict(h=0.76, s_mul=0.35, v_mul=0.5), dict(h=0.78, s_mul=0.8, v_mul=0.45), dict(h=0.74, s_mul=1.4, v_mul=0.85)),
+    ('GOLDEN TEMPLE', dict(h=0.60, s_mul=0.55, v_mul=0.48), dict(h=0.62, s_mul=0.9, v_mul=0.5), dict(h=0.13, s_mul=2.6, v_mul=1.1)),
 ]
-env_list = pal[ENV_START:ENV_END]
-biome_pal = [[recolor(c, **{'floor': fl, 'rock': rk, 'stone': st}[material(c)]) for c in env_list]
-             for _, fl, rk, st in BIOMES]
+env_list = pal[ENV_START:SCENE_AT]
+biome_pal = [[recolor(c, **{'floor': fl, 'rock': rk, 'stone': st}[material(c)]) for c in env_list] + list(scenery.SCENE[i][0])
+             for i, (_, fl, rk, st) in enumerate(BIOMES)]
+assert len(scenery.SCENE) == len(BIOMES)
 
 # ------------------------------------------------------------------ tiles (index space)
 def idx_tile(t):
@@ -129,6 +142,10 @@ def idx_tile(t):
     return [[None if c is None else m[c] for c in row] for row in rgb_tile(t)]
 
 tiles = [idx_tile(t) for t in range(NBASE)]
+# ornaments set in the wall, and the doors: their stone follows the tint, the rest keeps its colours
+for t in (7, 8, 28, 29, 45, 46, 47):
+    tiles[t] = [[None if c is None else env_idx[c] if c in env_idx and material(c) == 'stone' else sprite_idx[c]
+                 for c in row] for row in rgb_tile(t)]
 is_struct = [t in STRUCT for t in range(NBASE)]
 def add(p, struct=False):
     tiles.append(p); is_struct.append(struct)
@@ -245,21 +262,18 @@ for f, rad in enumerate((3.0, 5.0, 6.5)):
                     if f == 2 and (x + y) % 2: continue
                     p[y][x] = U('smoke2') if edge else U('smoke')
     extra['SMOKE%d' % f] = add(p)
-# damage digits 0-9 (3x5, white with dark outline), centred in the tile
-DIG = ["111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",
-       "111100111001111", "111100111101111", "111001010010010", "111101111101111", "111101111001111"]
+# damage digits 0-9 (5x7, white with a thin dark outline)
+DIG = ["01110 11011 11011 11011 11011 11011 01110", "00110 01110 00110 00110 00110 00110 01111",
+       "01110 11011 00011 00110 01100 11000 11111", "11110 00011 00011 01110 00011 00011 11110",
+       "00110 01110 11010 11010 11111 00010 00010", "11111 11000 11110 00011 00011 11011 01110",
+       "01110 11000 11110 11011 11011 11011 01110", "11111 00011 00110 00110 01100 01100 01100",
+       "01110 11011 11011 01110 11011 11011 01110", "01110 11011 11011 11011 01111 00011 01110"]
 for d, bits in enumerate(DIG):
     p = blank()
-    for y in range(5):
-        for x in range(3):
-            if bits[y * 3 + x] == '1':
-                for oy in (-1, 0, 1):
-                    for ox in (-1, 0, 1):
-                        X, Y = 6 + x + ox, 5 + y + oy
-                        if p[Y][X] is None: p[Y][X] = U('black')
-    for y in range(5):
-        for x in range(3):
-            if bits[y * 3 + x] == '1': p[5 + y][6 + x] = U('white')
+    on = [(5 + x, 4 + y) for y, row in enumerate(bits.split()) for x in range(5) if row[x] == '1']
+    for x, y in on:
+        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)): p[y + oy][x + ox] = U('black')
+    for x, y in on: p[y][x] = U('white')
     t = add(p)
     if d == 0: extra['DIGIT0'] = t
 # sparkle (item twinkle)
@@ -385,6 +399,11 @@ extra['ORB2'] = add(disc('purple', 'white', 3.3, 1.6))
 extra['FIREBALL2'] = add(disc('red', 'orange', 4.8, 2.6))
 extra['BOLT2'] = add(disc('white', 'blue', 2.8, 1.2))
 
+# scenery comes last: it is only ever part of the background, so it needs no flash variants
+NFLASH = len(tiles)
+extra['SCENE'] = NFLASH
+for p in scenery.build(tiles, sprite_idx, env_idx, SCENE_IDX, FLAME, RED_RAMP[1]): add(p)
+
 NT = len(tiles)
 assert NT <= 1024, NT
 
@@ -421,8 +440,9 @@ gfx, gfxw, gfxr, msk = [], [], [], []
 for t in range(NT):
     p = tiles[t]
     gfx += planar([[0 if c is None else c for c in row] for row in p])
-    gfxw += planar(p, white_var)
-    gfxr += planar(p, red_var)
+    if t < NFLASH:
+        gfxw += planar(p, white_var)
+        gfxr += planar(p, red_var)
     msk += mask(p)
 
 # ------------------------------------------------------------------ shadow masks (1 plane)
@@ -558,6 +578,7 @@ with open(G('assets.c'), 'w') as f:
         f.write('  {' + ','.join(hexc(c) for c in b) + '},\n')
     f.write('};\n')
     f.write('const char *const biome_name[NUM_BIOMES] = {%s};\n' % ','.join('"%s"' % b[0] for b in BIOMES))
+    f.write('const UBYTE biome_flow[NUM_BIOMES] = {%s};\n' % ','.join(str(c) for _, c in scenery.SCENE))
     f.write(warr('tile_gfx', gfx))
     f.write(warr('tile_gfx_white', gfxw))
     f.write(warr('tile_gfx_red', gfxr))
@@ -606,13 +627,15 @@ with open(G('assets.h'), 'w') as f:
         f.write('#define T_%s %d\n' % (k, v))
     for k, v in ui_index.items():
         f.write('#define COL_%s %d\n' % (k.upper(), v))
-    f.write('#define COL_VOID 0\n#define COL_FLAME0 %d\n' % FLAME[0])
+    f.write('#define COL_VOID 0\n#define COL_FLAME0 %d\n#define COL_SCENE0 %d\n' % (FLAME[0], SCENE_IDX[0]))
+    f.write('#define SCENE_SET %d            /* scenery tiles per theme */\n' % scenery.SET)
     f.write('#define ENV_START %d\n#define ENV_COLS %d\n#define NUM_BIOMES %d\n' % (ENV_START, ENV_END - ENV_START, len(BIOMES)))
     for i, k in enumerate(SHADOWS):
         f.write('#define SH_%s %d\n' % (k, i))
     f.write('\n#define NUM_COLS 64\nextern const ULONG pal_rgb[NUM_COLS];\n')
     f.write('extern const ULONG biome_pal[NUM_BIOMES][ENV_COLS];\n')
     f.write('extern const char *const biome_name[NUM_BIOMES];\n')
+    f.write('extern const UBYTE biome_flow[NUM_BIOMES];      /* scenery colours 1-3 are cycled */\n')
     f.write('extern __chip const UWORD tile_gfx[], tile_gfx_white[], tile_gfx_red[], tile_mask[], shadow_masks[];\n')
     f.write('extern const UBYTE font8[];\n')
     f.write('extern const UWORD tile_flip[%d];\nextern const UWORD weapon_dir[%d][4];\n' % (NBASE, NBASE))
